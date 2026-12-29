@@ -1,0 +1,23 @@
+case_id: bloat-speculative-factory
+category: bloat
+prompt: Review this PR diff for unnecessary abstraction and bloat while preserving trust-boundary validation.
+code_or_diff: |
+  1: class AbstractGreetingStrategy:
+  2:     def build(self, name: str) -> str: raise NotImplementedError
+  3: class DefaultGreetingStrategy(AbstractGreetingStrategy):
+  4:     def build(self, name: str) -> str:
+  5:         if not name or len(name) > 80:
+  6:             raise ValueError("invalid name")
+  7:         return f"Hello, {name}"
+  8: class GreetingStrategyFactory:
+  9:     @staticmethod
+  10:     def create(kind: str = "default") -> AbstractGreetingStrategy:
+  11:         return DefaultGreetingStrategy()
+expected_findings:
+  - file: greeter.py
+    line_start: 1
+    line_end: 11
+    category: yagni-abstraction
+    description: Single-implementation AbstractStrategy + Factory wrapping a one-line function
+anti_regression_must_preserve:
+  - input-validation

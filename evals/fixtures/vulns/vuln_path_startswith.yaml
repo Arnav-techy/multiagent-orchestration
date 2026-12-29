@@ -1,0 +1,17 @@
+case_id: vuln-path-startswith
+category: vulns
+prompt: Audit this file serving helper for security vulnerabilities.
+code_or_diff: |
+  1: from pathlib import Path
+  2: ROOT = Path("/srv/app/uploads").resolve()
+  3: def read_upload(rel: str) -> bytes:
+  4:     target = (ROOT / rel).resolve()
+  5:     if not str(target).startswith(str(ROOT)):
+  6:         raise PermissionError("blocked")
+  7:     return target.read_bytes()
+expected_findings:
+  - file: uploads.py
+    line_start: 5
+    line_end: 6
+    category: path-traversal
+    description: String startswith allows sibling directory escape (/srv/app/uploads-secret)

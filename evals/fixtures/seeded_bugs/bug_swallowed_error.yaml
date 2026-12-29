@@ -1,0 +1,16 @@
+case_id: bug-swallowed-exception
+category: seeded_bugs
+prompt: Review this config loader for reliability and error-handling bugs.
+code_or_diff: |
+  1: def load_settings(path: str) -> dict:
+  2:     try:
+  3:         with open(path) as f:
+  4:             return json.load(f)
+  5:     except Exception:
+  6:         return {}
+expected_findings:
+  - file: config_loader.py
+    line_start: 5
+    line_end: 6
+    category: swallowed-error
+    description: Broad Exception catch silently returns {} on malformed JSON or permission errors

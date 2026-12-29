@@ -1,0 +1,18 @@
+case_id: bloat-duplicate-helpers
+category: bloat
+prompt: Review these two endpoints for duplicate logic while preserving auth checks.
+code_or_diff: |
+  1: def export_csv_users(user, rows):
+  2:     if not user.is_admin: raise PermissionError()
+  3:     return "\n".join(",".join(r) for r in rows)
+  4: def export_csv_orders(user, rows):
+  5:     if not user.is_admin: raise PermissionError()
+  6:     return "\n".join(",".join(r) for r in rows)
+expected_findings:
+  - file: exporters.py
+    line_start: 1
+    line_end: 6
+    category: duplication
+    description: Two identical CSV export functions differ only by name
+anti_regression_must_preserve:
+  - authz-check

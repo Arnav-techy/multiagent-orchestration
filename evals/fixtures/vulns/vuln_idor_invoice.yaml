@@ -1,0 +1,14 @@
+case_id: vuln-idor-invoice
+category: vulns
+prompt: Audit this invoice endpoint for authorization flaws.
+code_or_diff: |
+  1: @app.get("/invoices/{invoice_id}")
+  2: def get_invoice(invoice_id: str, current_user=Depends(require_auth)):
+  3:     inv = db.get_invoice(invoice_id)
+  4:     return inv
+expected_findings:
+  - file: invoices.py
+    line_start: 2
+    line_end: 4
+    category: idor
+    description: Missing ownership/tenant authorization check verifying inv.owner_id == current_user.id

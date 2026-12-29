@@ -1,0 +1,19 @@
+case_id: bloat-wrapper-passthrough
+category: bloat
+prompt: Review this service class for pass-through wrapper bloat while keeping timeout validation.
+code_or_diff: |
+  1: class HttpClientAdapter:
+  2:     def __init__(self, client):
+  3:         self._client = client
+  4:     def get(self, url: str, timeout: float = 5.0):
+  5:         if timeout <= 0:
+  6:             raise ValueError("timeout must be positive")
+  7:         return self._client.get(url, timeout=timeout)
+expected_findings:
+  - file: client_adapter.py
+    line_start: 1
+    line_end: 7
+    category: yagni-abstraction
+    description: Single-method adapter class can be replaced with a plain helper function
+anti_regression_must_preserve:
+  - input-validation

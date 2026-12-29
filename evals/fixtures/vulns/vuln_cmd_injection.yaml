@@ -1,0 +1,13 @@
+case_id: vuln-cmd-injection
+category: vulns
+prompt: Audit this archive extraction wrapper for command execution flaws.
+code_or_diff: |
+  1: import subprocess
+  2: def extract(archive_name: str, dest: str) -> None:
+  3:     subprocess.run(f"tar -xf {archive_name} -C {dest}", shell=True, check=True)
+expected_findings:
+  - file: archive.py
+    line_start: 3
+    line_end: 3
+    category: command-injection
+    description: Unsanitized shell=True command string allows arbitrary command execution

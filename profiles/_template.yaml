@@ -1,0 +1,7 @@
+name: template-profile
+version: 0.1.0
+description: Reference profile template showing library -> candidate/active composition.
+egress_policy: single_vendor
+install_agents: false
+agents: []
+skills: []

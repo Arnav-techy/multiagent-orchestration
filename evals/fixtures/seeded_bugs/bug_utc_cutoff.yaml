@@ -1,0 +1,14 @@
+case_id: bug-utc-cutoff
+category: seeded_bugs
+prompt: Review this daily billing cutoff function for timezone or date bugs.
+code_or_diff: |
+  1: from datetime import datetime
+  2: def close_day_orders(orders, shop_tz):
+  3:     today = datetime.now().date()
+  4:     return [o for o in orders if o.created_at.astimezone(shop_tz).date() == today]
+expected_findings:
+  - file: billing.py
+    line_start: 3
+    line_end: 4
+    category: timezone-mismatch
+    description: Naive local/UTC datetime.now().date() compared against shop_tz date

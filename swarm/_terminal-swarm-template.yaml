@@ -1,0 +1,29 @@
+# Example multi-terminal swarm spec for:
+#   orch term launch my-swarm --spec swarm/_terminal-swarm-template.yaml
+# Replace agent names with your real specs in library/agents/ once added.
+guardrails:
+  max_messages: 20
+  max_ping_pong: 4
+  max_cost_usd: 3.00
+
+workers:
+  - name: lead
+    engine: claude
+    tier: T2
+    system_prompt: "Coordinate tasks across @builder and @reviewer. Finish with @all [done] once verified."
+
+  - name: builder
+    engine: claude
+    tier: T4
+    # agent: your-builder-agent
+    skills:
+      - ponytail
+    system_prompt: "Implement assigned changes, then hand off to @reviewer."
+
+  - name: reviewer
+    engine: codex
+    tier: T2
+    # agent: your-reviewer-agent
+    skills:
+      - ponytail-review
+    system_prompt: "Review @builder's work critically. Reply to @lead [done] when clean or @builder with concrete defects."

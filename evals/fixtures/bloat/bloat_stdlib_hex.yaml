@@ -1,0 +1,19 @@
+case_id: bloat-stdlib-reimpl
+category: bloat
+prompt: Review this helper for reimplemented standard library functionality while preserving error checks.
+code_or_diff: |
+  1: def parse_hex_bytes(s: str) -> bytes:
+  2:     if len(s) % 2 != 0:
+  3:         raise ValueError("odd hex length")
+  4:     out = bytearray()
+  5:     for i in range(0, len(s), 2):
+  6:         out.append(int(s[i:i+2], 16))
+  7:     return bytes(out)
+expected_findings:
+  - file: hex_util.py
+    line_start: 1
+    line_end: 7
+    category: stdlib-available
+    description: Hand-rolled hex parser replaces built-in bytes.fromhex(s)
+anti_regression_must_preserve:
+  - error-handling

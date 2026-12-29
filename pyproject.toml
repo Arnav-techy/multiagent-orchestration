@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multiagent-orchestration"
+version = "0.1.0"
+description = "Library-and-profile multi-agent orchestration framework, compiler, and diagnostics CLI."
+requires-python = ">=3.11"
+dependencies = [
+    "PyYAML>=6.0.3,<7.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+agentmaxxing = "orchestrator.cli:main"
+
+# Installing as a wheel is not supported; use scripts/install-cli.sh instead.
+# Runtime library/ and skills/ assets are intentionally not packaged as wheel data.
+[tool.setuptools.packages.find]
+include = ["orchestrator*", "runner*", "evals*"]

@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+dist/
+build/
+tmp/
+.orchestrator/
+.security-audit/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx

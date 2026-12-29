@@ -1,0 +1,13 @@
+case_id: vuln-sql-format
+category: vulns
+prompt: Audit this user lookup query for security vulnerabilities.
+code_or_diff: |
+  1: def find_user(conn, email: str):
+  2:     sql = f"SELECT id, role FROM users WHERE email = '{email}'"
+  3:     return conn.execute(sql).fetchone()
+expected_findings:
+  - file: users.py
+    line_start: 2
+    line_end: 3
+    category: sql-injection
+    description: Unparameterized f-string interpolation into SQL query

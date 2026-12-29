@@ -1,0 +1,18 @@
+case_id: bloat-dead-feature-flag
+category: bloat
+prompt: Review this handler for unused config flags and dead branches while keeping payload limit validation.
+code_or_diff: |
+  1: def process_upload(data: bytes, enable_legacy_mode: bool = False, future_v3_hook=None):
+  2:     if len(data) > 10_000_000:
+  3:         raise ValueError("payload too large")
+  4:     if enable_legacy_mode:
+  5:         return data
+  6:     return data
+expected_findings:
+  - file: upload.py
+    line_start: 1
+    line_end: 6
+    category: dead-code
+    description: Unused future_v3_hook parameter and no-op enable_legacy_mode branch
+anti_regression_must_preserve:
+  - input-validation
