@@ -291,6 +291,19 @@ ship(Path({str(self.repo)!r}), "add sub()", library_root=LIB,
         self.assertEqual(list(victim.iterdir()), [])
         self.assertEqual(_tree(self.repo), self.before)
 
+    def test_added_secret_line_and_large_diff_are_held_back(self) -> None:
+        # Construct synthetic token dynamically so git pre-commit scanner does not flag the test itself.
+        fake_aws = "AKIA" + "IOSFODNN7EXAMPLE"
+        script = f"printf 'TOKEN = \"{fake_aws}\"\\n' > secret_leak.py; {GOOD}"
+        out = self.ship({"senior-developer": script})
+        self.assert_untouched(out, "secret pattern")
+        # Never leak the secret value itself in the hold-back reason.
+        self.assertNotIn(fake_aws, " ".join(out.reasons))
+
+        big = f"python3 -c \"open('big.py','w').write('\\n'.join(f'x{{i}} = {{i}}' for i in range(2100)))\"; {GOOD}"
+        out_big = self.ship({"senior-developer": big})
+        self.assert_untouched(out_big, "changed lines (limit")
+
     def test_two_developers_are_joined_and_a_clash_goes_to_the_senior(self) -> None:
         plan = ('{"tasks": [{"agent": "backend-developer", "goal": "a"}, {"agent": "devops-engineer", "goal": "b"}]}')
         out = self.ship({"backend-developer": GOOD + "; echo 1 > one.txt", "devops-engineer": "echo 2 > two.txt; echo '# x' >> calc.py"},

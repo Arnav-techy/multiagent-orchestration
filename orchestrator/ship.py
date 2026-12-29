@@ -29,6 +29,16 @@ DEVELOPERS = ("backend-developer", "frontend-developer", "senior-developer", "de
 MAX_DEVELOPERS = 4
 MAX_CHANGED_FILES = 80
 MAX_FILE_BYTES = 1_000_000
+MAX_DIFF_LINES = 2_000
+ADDED_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("AWS access key", re.compile(r"AKIA[0-9A-Z]{16}")),
+    ("API token (sk-)", re.compile(r"sk-[A-Za-z0-9_-]{20,}")),
+    ("GitHub token", re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}")),
+    ("GitLab token", re.compile(r"glpat-[A-Za-z0-9_-]{20,}")),
+    ("Slack token", re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}")),
+    ("Google API key", re.compile(r"AIza[0-9A-Za-z_-]{30,}")),
+    ("Private key header", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+)
 UI_SUFFIXES = (".tsx", ".jsx", ".vue", ".svelte", ".html", ".css", ".scss")
 TEST_PATTERNS = (
     "test_*", "*_test.*", "*.test.*", "*.spec.*", "conftest.py", "tests/*", "*/tests/*", "test/*", "*/test/*",
@@ -248,12 +258,39 @@ Read the repo first. Reply with a short plan, then one JSON block:
     return str(plan.get("contract") or ""), tasks
 
 
+def _scan_diff_content(shadow: Shadow, base: str, final: str, changes: Sequence[tuple[str, str]]) -> list[str]:
+    """Scan added diff lines for secret patterns and enforce a total changed-line cap (hold back, never echo values)."""
+    reasons: list[str] = []
+    total_changed_lines = 0
+    for status, rel in changes:
+        if status == "D":
+            continue
+        diff = os.fsdecode(shadow.git("diff", "-U0", "--no-color", "--no-ext-diff", base, final, "--", f":(literal){rel}"))
+        added_lines: list[str] = []
+        for line in diff.splitlines():
+            if line.startswith("+++") or line.startswith("---"):
+                continue
+            if line.startswith("+"):
+                total_changed_lines += 1
+                added_lines.append(line[1:])
+            elif line.startswith("-"):
+                total_changed_lines += 1
+        added_text = "\n".join(added_lines)
+        for label, pat in ADDED_SECRET_PATTERNS:
+            if pat.search(added_text):
+                reasons.append(f"added lines in {rel} match secret pattern ({label})")
+    if total_changed_lines > MAX_DIFF_LINES:
+        reasons.append(f"diff has {total_changed_lines} changed lines (limit {MAX_DIFF_LINES})")
+    return reasons
+
+
 def held_back(shadow: Shadow, base: str, final: str, base_dir: Path, work: Path, patterns: Sequence[str], tested: bool) -> list[str]:
     """Rules an AI reviewer cannot overrule. Anything found here needs a human decision."""
     reasons: list[str] = []
     changes = shadow.changes(base, final)
     if len(changes) > MAX_CHANGED_FILES:
         reasons.append(f"{len(changes)} files changed (limit {MAX_CHANGED_FILES})")
+    reasons.extend(_scan_diff_content(shadow, base, final, changes))
     for status, rel in changes:
         path = work / rel
         if status == "D":
