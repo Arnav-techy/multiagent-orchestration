@@ -15,6 +15,7 @@ import secrets
 import shlex
 import shutil
 import subprocess
+import tempfile
 import tomllib
 from typing import Callable, Sequence
 
@@ -449,7 +450,25 @@ def _run(
 
     def save(**more: object) -> None:
         state.update(more)
-        (run_dir / "run.json").write_text(json.dumps(state))
+        target = run_dir / "run.json"
+        fd, tmp_name = tempfile.mkstemp(prefix=".run-", suffix=".tmp", dir=run_dir)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(state, fh)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, target)
+            dir_fd = os.open(run_dir, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     left_out = [] if saved else _copy_repo(repo, base_dir)
     if left_out:

@@ -230,6 +230,53 @@ class ShipTests(SafetyCase):
         with self.assertRaisesRegex(SchemaError, "already finished"):
             self.ship({}, resume=run_id)
 
+    def test_sigkill_mid_phase_leaves_valid_state_and_resumes(self) -> None:
+        import json
+        import signal
+
+        marker = self.home / "in_tester"
+        code = f"""
+import os, sys, time
+from pathlib import Path
+from orchestrator.ship import ship
+from tests.test_ship import FakeTeam, GOOD, LIB, PASS
+
+class KillTeam(FakeTeam):
+    def ask(self, agent, prompt, workspace, **kw):
+        if agent == "backend-tester":
+            Path({str(marker)!r}).write_text(str(os.getpid()))
+            time.sleep(30)
+        return super().ask(agent, prompt, workspace, **kw)
+
+ship(Path({str(self.repo)!r}), "add sub()", library_root=LIB,
+     team=KillTeam({{"senior-developer": GOOD}}, {{}}, Path({str(self.repo)!r})),
+     log=lambda _: None)
+"""
+        env = dict(os.environ, HOME=str(self.home), PYTHONPATH=str(LIB))
+        proc = subprocess.Popen([sys.executable, "-c", code], cwd=LIB, env=env)
+        try:
+            deadline = time.monotonic() + 20.0
+            while time.monotonic() < deadline and not marker.is_file():
+                time.sleep(0.05)
+            self.assertTrue(marker.is_file(), "child never reached backend-tester")
+            os.kill(proc.pid, signal.SIGKILL)
+            self.assertEqual(proc.wait(timeout=5), -signal.SIGKILL)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+        self.assertEqual(_tree(self.repo), self.before)
+        run_id = next((self.home / ".orchestrator" / "ship").iterdir()).name
+        state = json.loads((self.home / ".orchestrator" / "ship" / run_id / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(state.get("stage"), "built")
+        self.assertFalse(list((self.home / ".orchestrator" / "ship" / run_id).glob(".run-*.tmp")))
+
+        out = self.ship({"senior-developer": "echo must not run > calc.py"}, resume=run_id)
+        self.assertTrue(out.applied, out.reasons)
+        self.assertIn("def sub", (self.repo / "calc.py").read_text())
+        self.assertNotIn("senior-developer", [a for a, _ in self.team.calls])
+
     def test_files_hidden_by_gitignore_are_not_there_when_checks_run(self) -> None:
         script = "echo 'VALUE = 3' > hidden.py; echo hidden.py >> .gitignore; printf 'import hidden\\ndef add(a, b):\\n    return a + b\\n' > calc.py"
         self.assert_untouched(self.ship({"senior-developer": script}), "checks fail")
