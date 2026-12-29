@@ -30,6 +30,7 @@ ENGINE_ALLOWLISTS: dict[str, frozenset[str]] = {
         "daily-cloudcode-pa.googleapis.com",
         "aicode.googleapis.com",
         "oauth2.googleapis.com",
+        "www.googleapis.com",  # Required empirically for agy eligibility check GET /oauth2/v2/userinfo
     }),
     "claude": frozenset({
         "api.anthropic.com",

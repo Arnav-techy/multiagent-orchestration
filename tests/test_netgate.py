@@ -112,10 +112,14 @@ class NetgateTests(unittest.TestCase):
             self.assertIn(b"403", c.recv(1000))
         self.assertEqual(netgate.allowlist_for_engine("unknown-engine"), frozenset())
 
-        # Locked lists exclude telemetry, updater, avatar, www.googleapis.com, storage, and mcp-proxy.
+        # Locked lists exclude telemetry, updater, avatar, storage, and mcp-proxy.
+        # www.googleapis.com is kept solely because agy's eligibility check requires GET /oauth2/v2/userinfo.
         agy_list = netgate.allowlist_for_engine("antigravity")
-        self.assertEqual(agy_list, frozenset({"daily-cloudcode-pa.googleapis.com", "aicode.googleapis.com", "oauth2.googleapis.com"}))
-        for banned in ("www.googleapis.com", "storage.googleapis.com", "play.googleapis.com", "lh3.googleusercontent.com"):
+        self.assertEqual(
+            agy_list,
+            frozenset({"daily-cloudcode-pa.googleapis.com", "aicode.googleapis.com", "oauth2.googleapis.com", "www.googleapis.com"}),
+        )
+        for banned in ("storage.googleapis.com", "play.googleapis.com", "lh3.googleusercontent.com"):
             self.assertNotIn(banned, agy_list)
         claude_list = netgate.allowlist_for_engine("claude")
         self.assertEqual(claude_list, frozenset({"api.anthropic.com"}))
