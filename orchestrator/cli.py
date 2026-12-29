@@ -68,7 +68,7 @@ AGENT_ALIASES: dict[str, str] = {
 
 KNOWN_SUBCOMMANDS: frozenset[str] = frozenset({
     "run", "swarm", "say", "stop", "init", "list", "enable", "disable", "build",
-    "doctor", "antigravity", "auth", "uninstall", "import", "eval", "promote", "review",
+    "doctor", "antigravity", "auth", "trust", "uninstall", "import", "eval", "promote", "review",
     "room", "worktree", "memory", "term",
     "checkpoint", "undo", "ship", "apply",
 })
@@ -616,6 +616,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--record-baseline", action="store_true")
     p_doc.add_argument("--json", action="store_true")
 
+    # trust (user-side canonical-path trust store)
+    p_trust = sub.add_parser("trust", help="Manage explicit repo trust levels (~/.orchestrator/trust.json).")
+    p_trust.add_argument("path", nargs="?", type=Path, default=None, help="Directory to trust, untrust, or check.")
+    p_trust.add_argument("--untrust", action="store_true", help="Revoke trust for path.")
+    p_trust.add_argument("--check", action="store_true", help="Exit 0 if trusted, 1 if untrusted.")
+    p_trust.add_argument("--list", action="store_true", help="List explicitly trusted paths.")
+
     # auth (dedicated isolated sandbox keyring)
     p_auth = sub.add_parser("auth", help="Manage the dedicated isolated keyring used by sandboxed agents.")
     p_auth.add_argument("engine", choices=["antigravity"])
@@ -934,6 +941,29 @@ def main(argv: Sequence[str] | None = None) -> int:
                 for chk in report.checks:
                     print(f"[{chk.status}] {chk.name}: {chk.detail}")
             return 0 if report.passed else 1
+
+        if args.command == "trust":
+            from orchestrator.trust import get_trust, list_trusted, set_trust
+
+            if args.list:
+                rows = list_trusted()
+                if not rows:
+                    print("(no trusted paths; all repos default to untrusted)")
+                for rec in rows:
+                    print(f"{rec.level:9s}  {rec.path}  ({rec.reason})")
+                return 0
+            target = args.path or Path.cwd()
+            if args.check:
+                rec = get_trust(target)
+                print(f"{rec.level}: {rec.path} ({rec.reason})")
+                return 0 if rec.level == "trusted" else 1
+            if args.untrust:
+                rec = set_trust(target, "untrusted")
+                print(f"{rec.level}: {rec.path} ({rec.reason})")
+                return 0
+            rec = set_trust(target, "trusted")
+            print(f"{rec.level}: {rec.path} (root={rec.root_commit or 'non-git'})")
+            return 0
 
         if args.command == "auth":
             from runner.private_auth import clear_private_auth, private_auth_dir, run_private_agy_auth

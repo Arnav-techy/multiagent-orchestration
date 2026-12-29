@@ -52,22 +52,23 @@ The user can name agents before a colon and put the prompt after it: `/orch-squa
 
 ## Execution
 
-1. Run agentmaxxing checkpoint --repo <project folder> and tell the user the id. If it fails, stop.
-2. Use the agents the user named. Otherwise pick the smallest set that fits, usually one to four, and say which and why.
-3. Write down who owns which files before any writer starts. No file has two writers. Shared files (routes, lockfiles,
+1. Run `agentmaxxing trust <project folder> --check`. If it exits non-zero (`untrusted`), **STOP** and refuse direct-edit `/orch-squad` — tell the user to run `/orch-ship <task>` (sandboxed) instead, or run `agentmaxxing trust <project folder>` only if they own and trust this repo.
+2. Run agentmaxxing checkpoint --repo <project folder> and tell the user the id. If it fails, stop.
+3. Use the agents the user named. Otherwise pick the smallest set that fits, usually one to four, and say which and why.
+4. Write down who owns which files before any writer starts. No file has two writers. Shared files (routes, lockfiles,
    schemas, shared types) get one owner. If the work cannot be split cleanly, run writers one after another.
-4. Fix the API contract before frontend and backend start in parallel.
-5. Call `invoke_subagent` for each agent. A subagent knows nothing about this chat, so its brief must include: the goal, the files it
+5. Fix the API contract before frontend and backend start in parallel.
+6. Call `invoke_subagent` for each agent. A subagent knows nothing about this chat, so its brief must include: the goal, the files it
    owns, files it must not touch, the contract, the commands to run, and what done means.
-6. Order: design, then build, then test, then review. Skip stages the task does not need.
-7. `orch-code-reviewer`, `orch-security-auditor` and `orch-system-design-engineer` cannot run commands. Put the diff
+7. Order: design, then build, then test, then review. Skip stages the task does not need.
+8. `orch-code-reviewer`, `orch-security-auditor` and `orch-system-design-engineer` cannot run commands. Put the diff
    in their brief, including new untracked files. Keep secrets such as `.env` files out of it.
-8. Send real findings back to the agent that wrote the code, then check again. Stop after two rounds and tell the user what is left.
-9. New code built from scratch must have unit tests and integration tests, and both must pass. Put this in every developer's brief. If either is
+9. Send real findings back to the agent that wrote the code, then check again. Stop after two rounds and tell the user what is left.
+10. New code built from scratch must have unit tests and integration tests, and both must pass. Put this in every developer's brief. If either is
    missing, the task is not finished: send it back, or tell the user plainly.
-10. Run the project's tests yourself before finishing. Read the diff rather than trusting a subagent's summary.
-11. Do not commit, push or deploy unless the user asked. Never run git reset --hard, git clean, git checkout of files, git stash, git push, or rm -rf in the user's repo; never delete a file you did not create without asking.
-12. Tell the user that agentmaxxing undo puts every file back.
+11. Run the project's tests yourself before finishing. Read the diff rather than trusting a subagent's summary.
+12. Do not commit, push or deploy unless the user asked. Never run git reset --hard, git clean, git checkout of files, git stash, git push, or rm -rf in the user's repo; never delete a file you did not create without asking.
+13. Tell the user that agentmaxxing undo puts every file back.
 
 Optional isolation with git worktrees: `agentmaxxing worktree add --repo . --room <id> --agent <name> --own "<glob>"`. Each agent must commit
 in its worktree before `agentmaxxing worktree merge --repo . --room <id>`.
