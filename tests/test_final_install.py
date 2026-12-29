@@ -367,7 +367,8 @@ class CompilerAndUninstallSafetyTests(unittest.TestCase):
         ):
             self.assertIn(agent, squad_text)
         exec_section = squad_text.split("## Execution", 1)[1].split("\n\nOptional", 1)[0].strip().splitlines()
-        self.assertIn("Run agentmaxxing checkpoint --repo <project folder> and tell the user the id. If it fails, stop.", exec_section[0])
+        self.assertIn("agentmaxxing trust <project folder> --check", exec_section[0])
+        self.assertIn("Run agentmaxxing checkpoint --repo <project folder> and tell the user the id. If it fails, stop.", exec_section[1])
         self.assertIn("Tell the user that agentmaxxing undo puts every file back.", exec_section[-1])
         self.assertIn(
             "never run git reset --hard, git clean, git checkout of files, git stash, git push, or rm -rf in the user's repo; never delete a file you did not create without asking.",
