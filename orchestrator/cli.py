@@ -68,7 +68,7 @@ AGENT_ALIASES: dict[str, str] = {
 
 KNOWN_SUBCOMMANDS: frozenset[str] = frozenset({
     "run", "swarm", "say", "stop", "init", "list", "enable", "disable", "build",
-    "doctor", "antigravity", "uninstall", "import", "eval", "promote", "review",
+    "doctor", "antigravity", "auth", "uninstall", "import", "eval", "promote", "review",
     "room", "worktree", "memory", "term",
     "checkpoint", "undo", "ship", "apply",
 })
@@ -616,6 +616,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--record-baseline", action="store_true")
     p_doc.add_argument("--json", action="store_true")
 
+    # auth (dedicated isolated sandbox keyring)
+    p_auth = sub.add_parser("auth", help="Manage the dedicated isolated keyring used by sandboxed agents.")
+    p_auth.add_argument("engine", choices=["antigravity"])
+    p_auth.add_argument("--no-browser", action="store_true", help="Print sign-in URL and paste authorization code.")
+    p_auth.add_argument("--status", action="store_true", help="Check sign-in status inside the isolated keyring.")
+    p_auth.add_argument("--logout", action="store_true", help="Sign out inside the isolated keyring.")
+    p_auth.add_argument("--reset", action="store_true", help="Delete the dedicated sandbox keyring directory.")
+
     # antigravity
     p_agy = sub.add_parser("antigravity", help="Install the library as native Antigravity subagents in every project.")
     p_agy.add_argument("action", choices=["install", "uninstall"])
@@ -926,6 +934,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                 for chk in report.checks:
                     print(f"[{chk.status}] {chk.name}: {chk.detail}")
             return 0 if report.passed else 1
+
+        if args.command == "auth":
+            from runner.private_auth import clear_private_auth, private_auth_dir, run_private_agy_auth
+
+            if args.reset:
+                removed = clear_private_auth()
+                print(f"Dedicated sandbox keyring removed={removed} ({private_auth_dir()})")
+                return 0
+            if args.status:
+                return run_private_agy_auth(["login", "--status"])
+            if args.logout:
+                return run_private_agy_auth(["logout"])
+            login_args = ["login", *(["--no-browser"] if args.no_browser else [])]
+            print(f"Signing in using dedicated isolated keyring: {private_auth_dir()}")
+            return run_private_agy_auth(login_args)
 
         if args.command == "antigravity":
             dest = args.dest or default_plugin_dir()

@@ -22,6 +22,7 @@ import time
 from typing import Iterator, Sequence
 
 from runner import netgate
+from runner import private_auth
 
 
 class SandboxError(RuntimeError):
@@ -84,49 +85,6 @@ def is_secret_file(rel_path: str, patterns: Sequence[str]) -> bool:
     if name.endswith(TEMPLATE_SUFFIXES) or Path(name).suffix in CODE_SUFFIXES:
         return False
     return is_path_ignored(rel_path, patterns)
-
-
-@contextmanager
-def _keyring_for_sign_in() -> Iterator[Path | None]:
-    """Offer the desktop keyring only until the CLI has read its own sign-in, then cut the connection.
-
-    The agent cannot act before the first model reply, and that needs the sign-in, so it never sees the keyring.
-    """
-    address = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
-    proxy_bin = shutil.which("xdg-dbus-proxy")
-    if not address or not proxy_bin:
-        yield None
-        return
-    with tempfile.TemporaryDirectory(prefix="amx-bus-") as tmp:
-        sock, log = Path(tmp) / "bus", Path(tmp) / "log"
-        with log.open("w") as fh:
-            proc = subprocess.Popen(
-                [proxy_bin, address, str(sock), "--filter", "--log", "--talk=org.freedesktop.secrets"],
-                stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-            )
-        done = threading.Event()
-
-        def _close_after_sign_in() -> None:
-            deadline = time.monotonic() + 8
-            while not done.is_set() and time.monotonic() < deadline:
-                if "GetSecret" in log.read_text(errors="replace"):
-                    done.wait(0.5)
-                    break
-                done.wait(0.05)
-            proc.kill()
-
-        watcher = threading.Thread(target=_close_after_sign_in, daemon=True)
-        try:
-            for _ in range(100):
-                if sock.exists() or proc.poll() is not None:
-                    break
-                time.sleep(0.02)
-            watcher.start()
-            yield sock if sock.exists() else None
-        finally:
-            done.set()
-            proc.kill()
-            proc.wait()
 
 
 def _git_dirs(repo: Path) -> list[Path]:
@@ -241,12 +199,12 @@ def _agent_mounts(home: Path, binary: str, repo: Path | None) -> Iterator[tuple[
             chats.mkdir(parents=True, exist_ok=True, mode=0o700)
             extra += ["--bind", str(chats), str(cli / "conversations")]
     extra += ["--ro-bind", str(Path(binary).resolve()), str(Path(binary))]
-    with _keyring_for_sign_in() as sock:
+    with private_auth.private_keyring_session() as (sock, _):
         if sock is None:
             yield extra, {}
         else:
-            extra += ["--ro-bind", str(sock), "/run/amx-bus"]
-            yield extra, {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/amx-bus"}
+            extra += ["--ro-bind", str(sock), private_auth.INSIDE_PRIVATE_BUS]
+            yield extra, {"DBUS_SESSION_BUS_ADDRESS": f"unix:path={private_auth.INSIDE_PRIVATE_BUS}"}
 
 
 def _mask_secrets(repo: Path) -> list[str]:
