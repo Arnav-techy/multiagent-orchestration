@@ -498,6 +498,38 @@ class CheckpointTests(SafetyCase):
             time.sleep(0.05)
         self.fail("the child kept running")
 
+    def test_timeout_kills_grandchild_process_group(self) -> None:
+        child_mark = self.home / "grandchild.pid"
+        cmd = [
+            sys.executable, "-c",
+            f"import pathlib, subprocess, sys, time; "
+            f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+            f"pathlib.Path({str(child_mark)!r}).write_text(str(p.pid)); "
+            f"time.sleep(60)",
+        ]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            run_limited(cmd, timeout=0.6)
+        self.assertTrue(child_mark.is_file(), "grandchild never started")
+        grandchild_pid = int(child_mark.read_text(encoding="utf-8").strip())
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            stat_path = Path(f"/proc/{grandchild_pid}/stat")
+            if not stat_path.exists():
+                return
+            try:
+                if stat_path.read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0] == "Z":
+                    return
+            except (OSError, IndexError):
+                return
+            time.sleep(0.05)
+        self.fail(f"grandchild {grandchild_pid} survived run_limited timeout")
+
+    def test_bwrap_argv_includes_isolation_flags(self) -> None:
+        with sandboxed(["true"], self.repo, writable=False, network=False, agent=False) as argv:
+            for flag in ("--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc", "--unshare-net"):
+                self.assertIn(flag, argv)
+            self.assertIn("--clearenv", argv)
+
 
 if __name__ == "__main__":
     unittest.main()
