@@ -137,6 +137,10 @@ class AntigravityAdapterTests(unittest.TestCase):
             self.assertEqual((resp.content, resp.session_id, resp.is_error), ("hi", "c1", False))
             if sandbox_problem() is not None:
                 self.skipTest("bubblewrap sandbox unavailable in this environment for T4 writer test")
+            signed_out = _fake_agy(folder, {"status": "ERROR", "error": "authentication failed or timed out"})
+            resp = AntigravityCLIAdapter(signed_out).invoke(_request(folder, PermissionTier.T2))
+            self.assertEqual(resp.error_type, "not_signed_in")
+            self.assertIn("agentmaxxing auth antigravity", resp.error_message or "")
             denied = _fake_agy(
                 folder, {"status": "SUCCESS", "response": "", "denied_actions": [{"action": "command"}]}
             )

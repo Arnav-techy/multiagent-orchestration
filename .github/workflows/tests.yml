@@ -40,7 +40,7 @@ jobs:
         run: |
           python3 -m pip install "PyYAML>=6.0.3,<7.0"
           sudo apt-get update -qq
-          sudo apt-get install -y -qq bubblewrap xdg-dbus-proxy
+          sudo apt-get install -y -qq bubblewrap dbus gnome-keyring libsecret-tools libglib2.0-bin
       - name: Check user namespace availability for bubblewrap
         run: |
           if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
@@ -49,14 +49,14 @@ jobs:
           python3 -c 'from runner.sandbox import sandbox_problem; p = sandbox_problem(); print("sandbox_problem:", p)'
       - name: Run unittest suite and verify sandbox tests did not skip
         run: |
-          python3 -m unittest discover -s tests -v 2>&1 | tee test-output.log
+          dbus-run-session -- python3 -m unittest discover -s tests -v 2>&1 | tee test-output.log
           python3 - <<'PY'
           import re, sys
           from pathlib import Path
           text = Path("test-output.log").read_text(encoding="utf-8")
-          skips = re.findall(r"^(test_\S+.*)\.\.\. skipped (.*)$", text, re.M)
+          skips = re.findall(r"^(.*)\.\.\. skipped (.*)$", text, re.M)
           # Only live CLI engine-login tests may skip in CI (no paid LLM credentials in GitHub Actions).
-          allowed_skip = re.compile(r"CLI not installed|unavailable|not signed in|not logged in")
+          allowed_skip = re.compile(r"^'?\"?(claude|agy) (CLI not installed|not installed|unavailable)")
           bad_skips = [(name, reason) for name, reason in skips if not allowed_skip.search(reason)]
           if bad_skips:
               print(f"ERROR: {len(bad_skips)} non-CLI test(s) skipped in CI:", file=sys.stderr)

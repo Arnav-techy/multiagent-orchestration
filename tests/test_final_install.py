@@ -198,7 +198,7 @@ class InstallScriptTests(unittest.TestCase):
             r_both = _run_install(home, env_extra=env)
             self.assertEqual(r_both.returncode, 0, r_both.stderr)
             self.assertIn("bwrap", r_both.stderr)
-            self.assertIn("xdg-dbus-proxy", r_both.stderr)
+            self.assertIn("dbus-daemon", r_both.stderr)
             self.assertIn("sandbox", r_both.stderr.lower())
 
             fake_bwrap = fake_bin / "bwrap"
@@ -207,15 +207,16 @@ class InstallScriptTests(unittest.TestCase):
             r_one = _run_install(home, env_extra=env)
             self.assertEqual(r_one.returncode, 0, r_one.stderr)
             self.assertNotIn("bwrap", r_one.stderr)
-            self.assertIn("xdg-dbus-proxy", r_one.stderr)
+            self.assertIn("dbus-daemon", r_one.stderr)
 
-            fake_dbus = fake_bin / "xdg-dbus-proxy"
-            fake_dbus.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            fake_dbus.chmod(0o755)
+            for tool in ("dbus-daemon", "gnome-keyring-daemon"):
+                (fake_bin / tool).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                (fake_bin / tool).chmod(0o755)
             r_none = _run_install(home, env_extra=env)
             self.assertEqual(r_none.returncode, 0, r_none.stderr)
             self.assertNotIn("bwrap", r_none.stderr)
-            self.assertNotIn("xdg-dbus-proxy", r_none.stderr)
+            self.assertNotIn("dbus-daemon", r_none.stderr)
+            self.assertNotIn("gnome-keyring", r_none.stderr)
 
     def test_install_missing_pyyaml_reports_pyyaml_and_leaves_no_bin(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

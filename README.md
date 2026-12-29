@@ -23,9 +23,9 @@ A team works on a private copy: an architect splits the task, developers build a
 | An agent deletes or overwrites your files | It works on a copy inside a sandbox. It cannot write to your repo, home folder or other projects, even with every permission. |
 | The new code breaks a working feature | Your tests must pass, and your *original* version of any edited test is run against the new code. |
 | Agents cheat by editing tests | Changed or deleted tests are held back for you to decide. |
-| Risky changes slip in | Deleted files, new packages, CI, install scripts, git hooks, test settings, agent instructions, links and secret files are held back. No reviewer agent can overrule this. |
+| Risky changes slip in | Deleted files, new packages, CI, install scripts, git hooks, test settings, agent instructions, links, binary files, secrets and very large changes are held back. No reviewer agent can overrule this. |
 | Secrets leak | `.env`, keys and your home folder are not visible to agents. Checks run without network. |
-| Your local database gets wiped | Agents reach the internet but nothing on this machine or your local network. |
+| Your local database gets wiped | Agents reach only their own engine's servers, nothing on this machine or your local network. |
 | The run is interrupted or hits a usage limit | Finished work is kept: `agentmaxxing ship --resume <run>`. |
 | You edited a file meanwhile | Your version wins; nothing is applied. |
 | You do not like the result | `agentmaxxing undo` puts every file back. Undo can be undone. |
@@ -40,7 +40,7 @@ agentmaxxing undo --list         # show saved points
 agentmaxxing undo                # go back to the newest one
 ```
 
-**Limits.** The gates are as good as your tests: a feature without a test can still break unnoticed. The project must be a git repo without submodules. Linux only, with `bubblewrap` and `xdg-dbus-proxy`. The Antigravity CLI reads its sign-in from your desktop keyring when it starts; access is cut half a second later, before the agent acts (after 8 seconds at most). Agents can use the internet, so a hostile repo could make them send out the code they can see. Undo covers tracked files, new files, and single ignored files up to 50 MB such as `.env`, but not ignored folders such as `node_modules` or `data/`.
+**Limits.** The gates are as good as your tests: a feature without a test can still break unnoticed. The project must be a git repo without submodules. Linux only, with `bubblewrap`, `dbus` and `gnome-keyring`. Agents never see your desktop keyring: Antigravity uses its own sign-in, made once with `agentmaxxing auth antigravity`. They can only reach the few Google hosts that Antigravity needs, so agents cannot install packages or open websites; a hostile repo could still make them send code, or that sign-in, to those hosts. Use a separate Google account without personal data. Undo covers tracked files, new files, and single ignored files up to 50 MB such as `.env`, but not ignored folders such as `node_modules` or `data/`.
 
 `/orch-squad` inside Antigravity and `--swarm` in a terminal edit your repo directly. They save a checkpoint first, but only `ship` checks before it touches anything. Terminal agents are sandboxed to the project folder; agents inside Antigravity are not. For work that matters, use `ship` or `/orch-ship`.
 

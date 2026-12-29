@@ -102,6 +102,8 @@ class AntigravityCLIAdapter:
         error: tuple[str, str] | None = None
         if proc.returncode != 0 or payload.get("status") != "SUCCESS":
             error = ("cli_error", str(payload.get("error") or proc.stderr.strip() or f"agy exited {proc.returncode}"))
+            if any(text in error[1].lower() for text in ("not signed in", "authentication failed")):
+                error = ("not_signed_in", f"agy: {error[1]}. Sign in once with: agentmaxxing auth antigravity")
         elif not content and denied:
             names = ", ".join(sorted({str(d.get("action")) for d in denied}))
             error = (

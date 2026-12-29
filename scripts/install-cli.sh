@@ -99,7 +99,7 @@ EOF
 fi
 
 missing_sandbox=""
-for tool in bwrap xdg-dbus-proxy; do
+for tool in bwrap dbus-daemon gnome-keyring-daemon; do
   if ! command -v "${tool}" >/dev/null 2>&1; then
     missing_sandbox="${missing_sandbox:+${missing_sandbox}, }${tool}"
   fi

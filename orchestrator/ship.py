@@ -160,7 +160,7 @@ class Team:
             if not resp.is_error:
                 return resp.content
             self.log(f"  {agent}: {resp.error_type}: {(resp.error_message or '')[:300]}")
-            if resp.error_type in ("binary_missing", "sandbox_unavailable") or "quota" in (resp.error_message or "").lower():
+            if resp.error_type in ("binary_missing", "sandbox_unavailable", "not_signed_in") or "quota" in (resp.error_message or "").lower():
                 break
         raise SchemaError(f"{agent} could not finish its turn: {(resp.error_message or resp.error_type or '')[:300]}")
 

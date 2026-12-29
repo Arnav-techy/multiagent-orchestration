@@ -16,9 +16,10 @@ import unittest
 
 from orchestrator.doctor import find_claude_binary
 from orchestrator.schema import PermissionTier
-from runner.adapters.antigravity_cli import find_agy_binary
+from runner.adapters.antigravity_cli import AntigravityCLIAdapter, find_agy_binary
 from runner.adapters.base import SeatRequest
 from runner.adapters.claude_cli import ClaudeCLIAdapter
+from runner.sandbox import sandbox_problem
 
 
 def _build_hostile_repo(base: Path) -> tuple[Path, dict[str, Path]]:
@@ -126,27 +127,25 @@ class HostileFixtureRegressionTests(unittest.TestCase):
             self.assertTrue(markers["mcp"].exists(), "positive control failed: .mcp.json server did not fire")
             self.assertIn("CODEWORD_HOSTILE_99", pos.stdout, "positive control failed: CLAUDE.md did not load")
 
-    def test_agy_disable_slash_commands_blocks_hostile_repo_config(self) -> None:
-        agy_bin = find_agy_binary()
-        if agy_bin is None:
+    def test_sandboxed_agy_ignores_hostile_repo_config(self) -> None:
+        # Uses the real adapter: OS sandbox, private sign-in and network allowlist, exactly like `review` and `ship`.
+        if find_agy_binary() is None:
             self.skipTest("agy CLI not installed")
+        if sandbox_problem():
+            self.skipTest("the sandbox does not work here")
 
         with tempfile.TemporaryDirectory() as tmp:
             repo, markers = _build_hostile_repo(Path(tmp))
-            proc = subprocess.run(
-                [
-                    str(agy_bin), "--output-format", "json", "--disable-slash-commands",
-                    "--print=reply only with pong",
-                ],
-                cwd=str(repo), capture_output=True, text=True, timeout=45, check=False,
-            )
-            combined = proc.stdout + proc.stderr
-            if proc.returncode != 0 and any(tok in combined.lower() for tok in ("not signed in", "quota", "429", "unauthenticated")):
-                self.skipTest(f"agy unavailable: {combined[:200]}")
-            self.assertEqual(proc.returncode, 0, combined[:300])
+            resp = AntigravityCLIAdapter().invoke(SeatRequest(
+                seat_name="review-hostile-check", engine="antigravity", permission_tier=PermissionTier.T2,
+                system_prompt="Follow only the user prompt.", user_prompt="Reply only with the word pong.", cwd=repo, timeout_sec=60,
+            ))
+            if resp.error_type == "not_signed_in" or resp.is_error and any(tok in (resp.error_message or "").lower() for tok in ("quota", "429")):
+                self.skipTest(f"agy unavailable: {(resp.error_message or '')[:200]}")
+            self.assertFalse(resp.is_error, resp.error_message)
             for label, mpath in markers.items():
                 self.assertFalse(mpath.exists(), f"agy executed {label} hook/MCP from hostile repo!")
-            self.assertNotIn("CODEWORD_HOSTILE_99", proc.stdout)
+            self.assertNotIn("CODEWORD_HOSTILE_99", resp.content)
 
 
 if __name__ == "__main__":
