@@ -56,6 +56,28 @@ class NetgateTests(unittest.TestCase):
             c.sendall(b"nonsense\r\n\r\n")
             self.assertIn(b"403", c.recv(1000))
 
+    def test_ipv6_mapped_decimal_octal_and_dns_rebinding_characterization(self) -> None:
+        # IPv6 private/link-local/loopback and IPv4-mapped IPv6 forms are refused.
+        for host in (
+            "::1", "fc00::1", "fd00::1", "fe80::1",
+            "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254",
+            "2130706433", "0177.0.0.1",
+        ):
+            with self.subTest(host=host), self.assertRaises(PermissionError):
+                netgate.public_address(host, 443)
+
+        # DNS rebinding: hostname resolving to a private IP is refused at connect resolution time.
+        fake_private = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.20.30.40", 443))]
+        with mock.patch("runner.netgate.socket.getaddrinfo", return_value=fake_private):
+            with self.assertRaises(PermissionError):
+                netgate.public_address("rebind.example.com", 443)
+
+        # Characterization of current pre-2.2 behavior: non-443 ports and IP literals on public IPs are allowed.
+        self.assertEqual(netgate.public_address("1.1.1.1", 80), ("1.1.1.1", 80))
+        self.assertEqual(netgate.public_address("1.1.1.1", 8080), ("1.1.1.1", 8080))
+        got, _ = self._ask(b"CONNECT example.com:8080 HTTP/1.1\r\n\r\n", b"ok8080")
+        self.assertTrue(got.endswith(b"ok8080"))
+
 
 if __name__ == "__main__":
     unittest.main()
