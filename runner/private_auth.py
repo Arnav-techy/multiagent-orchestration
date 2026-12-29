@@ -9,16 +9,25 @@ dedicated `agentmaxxing auth antigravity` login performed by the user.
 from __future__ import annotations
 
 from contextlib import contextmanager
+import ctypes
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
 import time
 from typing import Iterator, Sequence
 
 
 INSIDE_PRIVATE_BUS = "/run/amx-private-bus"
+_LIBC = ctypes.CDLL(None, use_errno=True) if sys.platform == "linux" else None
+
+
+def _die_with_parent() -> None:
+    if _LIBC is not None:
+        _LIBC.prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
 
 
 def private_auth_dir() -> Path:
@@ -80,6 +89,7 @@ def private_keyring_session(data_dir: Path | None = None) -> Iterator[tuple[Path
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 stdin=subprocess.DEVNULL,
+                preexec_fn=_die_with_parent,
             )
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline:
@@ -104,6 +114,7 @@ def private_keyring_session(data_dir: Path | None = None) -> Iterator[tuple[Path
                 stderr=subprocess.DEVNULL,
                 env=daemon_env,
                 text=True,
+                preexec_fn=_die_with_parent,
             )
             assert gkd_proc.stdin is not None
             gkd_proc.stdin.write("\n")

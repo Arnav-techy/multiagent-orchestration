@@ -132,6 +132,45 @@ print("TOTAL_VISIBLE_ITEMS:", total_items)
             self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertIn("not signed in", (proc.stdout + proc.stderr).lower())
 
+    @unittest.skipUnless(_has_private_keyring_tools(), "dbus-daemon/gnome-keyring-daemon required")
+    def test_private_daemons_die_when_parent_is_sigkilled(self) -> None:
+        import signal
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            priv = base / "priv"
+            mark = base / "sock.txt"
+            code = f"""
+import time
+from pathlib import Path
+from runner.private_auth import private_keyring_session
+with private_keyring_session(Path({str(priv)!r})) as (sock, _):
+    Path({str(mark)!r}).write_text(str(sock))
+    time.sleep(30)
+"""
+            env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parent.parent))
+            parent = subprocess.Popen([sys.executable, "-c", code], env=env)
+            try:
+                deadline = time.monotonic() + 8.0
+                while time.monotonic() < deadline and not mark.is_file():
+                    time.sleep(0.05)
+                self.assertTrue(mark.is_file(), "private keyring session never started")
+                sock_dir = str(Path(mark.read_text(encoding="utf-8").strip()).parent)
+                os.kill(parent.pid, signal.SIGKILL)
+                parent.wait(timeout=5)
+                end = time.monotonic() + 3.0
+                while time.monotonic() < end:
+                    chk = subprocess.run(["pgrep", "-f", sock_dir], capture_output=True, check=False)
+                    if chk.returncode != 0:
+                        return
+                    time.sleep(0.05)
+                self.fail(f"private daemon referencing {sock_dir} survived parent SIGKILL")
+            finally:
+                if parent.poll() is None:
+                    parent.kill()
+                    parent.wait(timeout=3)
+
 
 if __name__ == "__main__":
     unittest.main()
