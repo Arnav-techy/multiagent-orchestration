@@ -39,31 +39,34 @@ class KeyringIsolationTests(unittest.TestCase):
 
     @unittest.skipUnless(_has_private_keyring_tools(), "dbus-daemon/gnome-keyring-daemon/secret-tool required")
     def test_real_keyring_canary_is_unreachable_and_private_keyring_works(self) -> None:
-        if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
-            self.skipTest("no host session bus active")
+        from runner.private_auth import private_keyring_session
 
         canary_app = "agentmaxxing-isolation-canary"
         canary_val = "REAL_KEYRING_CANARY_MUST_NOT_LEAK"
-        store_real = subprocess.run(
-            ["secret-tool", "store", "--label=amx-isolation-canary", "app", canary_app],
-            input=canary_val, text=True, capture_output=True, check=False,
-        )
-        self.assertEqual(store_real.returncode, 0, store_real.stderr)
-        try:
-            with tempfile.TemporaryDirectory() as tmp:
-                base = Path(tmp)
-                repo = base / "repo"
-                priv_data = base / "priv-auth"
-                (priv_data / "keyrings").mkdir(parents=True, mode=0o700)
-                repo.mkdir()
-                subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = base / "repo"
+            fake_host_data = base / "fake-host-auth"
+            priv_data = base / "priv-auth"
+            (fake_host_data / "keyrings").mkdir(parents=True, mode=0o700)
+            (priv_data / "keyrings").mkdir(parents=True, mode=0o700)
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+
+            # Hermetic fake "host" session bus + keyring holding the canary (no desktop keyring dependency).
+            with private_keyring_session(fake_host_data) as (host_sock, host_env_extra):
+                self.assertIsNotNone(host_sock)
+                host_env = dict(os.environ, **host_env_extra)
+                store_host = subprocess.run(
+                    ["secret-tool", "store", "--label=amx-isolation-canary", "app", canary_app],
+                    input=canary_val, text=True, env=host_env, capture_output=True, check=False,
+                )
+                self.assertEqual(store_host.returncode, 0, store_host.stderr)
 
                 # Seed a separate dummy item in the private keyring only.
-                from runner.private_auth import private_keyring_session
-
-                with private_keyring_session(priv_data) as (sock, env_extra):
-                    self.assertIsNotNone(sock)
-                    priv_env = dict(os.environ, **env_extra)
+                with private_keyring_session(priv_data) as (priv_sock, priv_env_extra):
+                    self.assertIsNotNone(priv_sock)
+                    priv_env = dict(os.environ, **priv_env_extra)
                     st = subprocess.run(
                         ["secret-tool", "store", "--label=priv-only-dummy", "app", "agentmaxxing-priv-dummy"],
                         input="PRIVATE_DUMMY_OK", text=True, env=priv_env, capture_output=True, check=False,
@@ -98,9 +101,11 @@ for cp in re.findall(r"/org/freedesktop/secrets/collection/[^'\",\]\s)]+", cols.
     total_items += len(re.findall(r"/org/freedesktop/secrets/collection/[^'\",\]\s)]+/\d+", items.stdout))
 print("TOTAL_VISIBLE_ITEMS:", total_items)
 """
-                with mock.patch("runner.private_auth.private_auth_dir", return_value=priv_data):
-                    with sandboxed([py_real, "-c", probe], repo, writable=False, network=False, agent=True) as argv:
-                        proc = subprocess.run(argv, capture_output=True, text=True, timeout=20, check=False)
+                with mock.patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": host_env_extra["DBUS_SESSION_BUS_ADDRESS"]}):
+                    with mock.patch("runner.private_auth.private_auth_dir", return_value=priv_data):
+                        with sandboxed([py_real, "-c", probe], repo, writable=False, network=False, agent=True) as argv:
+                            self.assertNotIn(str(host_sock), " ".join(argv))
+                            proc = subprocess.run(argv, capture_output=True, text=True, timeout=20, check=False)
                 out = proc.stdout
                 self.assertIn("HOST_AMX_BUS_EXISTS: False", out, out + proc.stderr)
                 self.assertIn("DBUS_ADDR: unix:path=/run/amx-private-bus", out, out + proc.stderr)
@@ -109,8 +114,6 @@ print("TOTAL_VISIBLE_ITEMS:", total_items)
                 self.assertIn("PRIV_RC: 0", out, out + proc.stderr)
                 self.assertIn("PRIV_MATCH: True", out, out + proc.stderr)
                 self.assertIn("TOTAL_VISIBLE_ITEMS: 1", out, out + proc.stderr)
-        finally:
-            subprocess.run(["secret-tool", "clear", "app", canary_app], check=False, capture_output=True)
 
     @unittest.skipUnless(_has_private_keyring_tools(), "dbus-daemon/gnome-keyring-daemon/secret-tool required")
     def test_empty_private_keyring_does_not_leak_host_agy_login(self) -> None:
