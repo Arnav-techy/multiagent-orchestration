@@ -182,6 +182,25 @@ class AntigravityAdapterTests(unittest.TestCase):
 
 
 class ClaudeAdapterTests(unittest.TestCase):
+    def test_review_and_room_argv_include_strict_mcp_config(self) -> None:
+        adapter = ClaudeCLIAdapter(Path("/bin/true"))
+        for seat_name, tier in (("review-code-reviewer", PermissionTier.T2), ("room-system-design", PermissionTier.T1)):
+            req = SeatRequest(
+                seat_name=seat_name,
+                engine="claude",
+                permission_tier=tier,
+                system_prompt="sys",
+                user_prompt="user",
+                cwd=ROOT,
+            )
+            cmd = adapter.build_command(req)
+            self.assertIn("--setting-sources", cmd)
+            self.assertEqual(cmd[cmd.index("--setting-sources") + 1], "")
+            self.assertIn("--disable-slash-commands", cmd)
+            self.assertIn("--strict-mcp-config", cmd)
+            self.assertIn("--disallowedTools", cmd)
+            self.assertIn("Bash,Write,Edit", cmd[cmd.index("--disallowedTools") + 1])
+
     def test_budget_stop_is_named_in_the_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fake = _fake_agy(
