@@ -78,6 +78,35 @@ class NetgateTests(unittest.TestCase):
         got, _ = self._ask(b"CONNECT example.com:8080 HTTP/1.1\r\n\r\n", b"ok8080")
         self.assertTrue(got.endswith(b"ok8080"))
 
+    def test_allowlist_enforces_exact_host_port_443_no_ip_literals_and_logs(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        allowed = frozenset({"api.anthropic.com"})
+        # Exact hostname on 443 succeeds (mocking DNS to a public IP)
+        with mock.patch("runner.netgate.public_address", return_value=("93.184.216.34", 443)):
+            self.assertEqual(netgate.validate_target("api.anthropic.com", 443, allowed_hosts=allowed), ("93.184.216.34", 443))
+            self.assertEqual(netgate.validate_target("API.ANTHROPIC.COM.", 443, allowed_hosts=allowed), ("93.184.216.34", 443))
+        # Subdomain / non-listed host / wildcard / storage host refused
+        for bad_host in ("evil.api.anthropic.com", "storage.googleapis.com", "*.anthropic.com", "1.1.1.1", "2130706433", "0177.0.0.1", "::1"):
+            with self.subTest(host=bad_host), self.assertRaises(PermissionError):
+                netgate.validate_target(bad_host, 443, allowed_hosts=allowed)
+        # Non-443 ports refused even for allowlisted host
+        for bad_port in (80, 8080, 22, 8443):
+            with self.subTest(port=bad_port), self.assertRaises(PermissionError):
+                netgate.validate_target("api.anthropic.com", bad_port, allowed_hosts=allowed)
+
+        # Log-only recording via gate(log_path=...)
+        with tempfile.TemporaryDirectory() as tmp:
+            log_file = Path(tmp) / "net.log"
+            with netgate.gate(allowed_hosts=allowed, log_path=log_file) as path, socket.socket(socket.AF_UNIX) as c:
+                c.settimeout(5)
+                c.connect(str(path))
+                c.sendall(b"CONNECT storage.googleapis.com:443 HTTP/1.1\r\n\r\n")
+                resp = c.recv(1000)
+            self.assertIn(b"403", resp)
+            self.assertIn("BLOCK(PermissionError) CONNECT storage.googleapis.com:443", log_file.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

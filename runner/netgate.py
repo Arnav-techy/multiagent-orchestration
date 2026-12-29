@@ -22,6 +22,50 @@ from urllib.parse import urlsplit
 PORT = 47128
 INSIDE_SOCKET = "/run/amx-net.sock"
 INSIDE_SCRIPT = "/run/amx-net.py"
+_LOG_LOCK = threading.Lock()
+
+
+def is_ip_literal(host: str) -> bool:
+    """True when `host` is an IPv4/IPv6 literal (including decimal/octal/hex IPv4 forms)."""
+    cleaned = host.strip("[]")
+    if not cleaned:
+        return True
+    try:
+        ipaddress.ip_address(cleaned)
+        return True
+    except ValueError:
+        pass
+    try:
+        socket.inet_aton(cleaned)
+        return True
+    except OSError:
+        return False
+
+
+def _log_request(log_path: Path | None, method: str, host: str, port: int, decision: str) -> None:
+    if log_path is None:
+        return
+    line = f"{decision} {method} {host.lower().rstrip('.')}:{port}\n"
+    with _LOG_LOCK, log_path.open("a", encoding="utf-8") as fh:
+        fh.write(line)
+
+
+def validate_target(
+    host: str,
+    port: int,
+    *,
+    allowed_hosts: frozenset[str] | None = None,
+) -> tuple[str, int]:
+    """Validate target against optional exact hostname allowlist, port 443, and public-IP pinning."""
+    norm = host.lower().rstrip(".")
+    if allowed_hosts is not None:
+        if port != 443:
+            raise PermissionError(f"port {port} blocked (only 443 allowed)")
+        if is_ip_literal(norm):
+            raise PermissionError(f"IP-literal target {host} blocked")
+        if norm not in allowed_hosts:
+            raise PermissionError(f"host {norm} not in allowlist")
+    return public_address(norm, port)
 
 
 def _pump(a: socket.socket, b: socket.socket) -> None:
@@ -53,7 +97,12 @@ def public_address(host: str, port: int) -> tuple[str, int]:
     raise PermissionError(f"{host} is not a public address")
 
 
-def _serve_proxy(client: socket.socket) -> None:
+def _serve_proxy(
+    client: socket.socket,
+    *,
+    allowed_hosts: frozenset[str] | None = None,
+    log_path: Path | None = None,
+) -> None:
     with client:
         head = b""
         while b"\r\n\r\n" not in head:
@@ -61,13 +110,19 @@ def _serve_proxy(client: socket.socket) -> None:
             if not data or len(head) > 65536:
                 return
             head += data
+        method = host = ""
+        port = 0
         try:
             method, target, version = head.split(b"\r\n", 1)[0].decode("latin-1").split(" ")
             tunnel = method == "CONNECT"
             url = urlsplit(f"//{target}" if tunnel else target)
-            address = public_address(url.hostname or "", url.port or (443 if tunnel else 80))
+            host = url.hostname or ""
+            port = url.port or (443 if tunnel else 80)
+            address = validate_target(host, port, allowed_hosts=allowed_hosts)
+            _log_request(log_path, method, host, port, "ALLOW")
             upstream = socket.create_connection(address, timeout=20)
         except (OSError, ValueError) as exc:
+            _log_request(log_path, method or "INVALID", host or "?", port, f"BLOCK({type(exc).__name__})")
             reason = str(exc).replace("\r", " ").replace("\n", " ")
             client.sendall(f"HTTP/1.1 403 Blocked\r\nContent-Length: 0\r\nX-Reason: {reason}\r\nConnection: close\r\n\r\n".encode())
             return
@@ -104,13 +159,23 @@ def _accept(server: socket.socket, handle) -> None:
 
 
 @contextmanager
-def gate() -> Iterator[Path]:
-    """Run the proxy outside the sandbox and yield its socket file."""
+def gate(
+    *,
+    allowed_hosts: frozenset[str] | None = None,
+    log_path: Path | None = None,
+) -> Iterator[Path]:
+    """Run the proxy outside the sandbox and yield its socket file.
+
+    When `AGENTMAXXING_NETGATE_LOG` is set and `log_path` is omitted, requests are appended to that file.
+    """
+    env_log = os.environ.get("AGENTMAXXING_NETGATE_LOG")
+    resolved_log = log_path or (Path(env_log) if env_log else None)
     with tempfile.TemporaryDirectory(prefix="amx-net-") as tmp, socket.socket(socket.AF_UNIX) as server:
         path = Path(tmp) / "net"
         server.bind(str(path))
         server.listen(64)
-        threading.Thread(target=_accept, args=(server, _serve_proxy), daemon=True).start()
+        handler = lambda conn: _serve_proxy(conn, allowed_hosts=allowed_hosts, log_path=resolved_log)
+        threading.Thread(target=_accept, args=(server, handler), daemon=True).start()
         try:
             yield path
         finally:
