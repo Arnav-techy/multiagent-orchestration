@@ -55,8 +55,8 @@ jobs:
           from pathlib import Path
           text = Path("test-output.log").read_text(encoding="utf-8")
           skips = re.findall(r"^(.*)\.\.\. skipped (.*)$", text, re.M)
-          # Only live CLI engine-login tests may skip in CI (no paid LLM credentials in GitHub Actions).
-          allowed_skip = re.compile(r"^'?\"?(claude|agy) (CLI not installed|not installed|unavailable)")
+          # Only live paid CLI tests (AMX_LIVE=1) or missing claude/agy binaries may skip in CI.
+          allowed_skip = re.compile(r"^'?\"?(AMX_LIVE=1 required|(claude|agy) (CLI not installed|not installed|unavailable))")
           bad_skips = [(name, reason) for name, reason in skips if not allowed_skip.search(reason)]
           if bad_skips:
               print(f"ERROR: {len(bad_skips)} non-CLI test(s) skipped in CI:", file=sys.stderr)
