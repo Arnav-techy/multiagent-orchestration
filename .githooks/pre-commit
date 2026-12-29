@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if command -v gitleaks >/dev/null 2>&1; then
+  exec gitleaks protect --staged --redact --no-banner
+fi
+
+echo "WARN: gitleaks is not installed; running built-in staged diff secret scan (install gitleaks for full coverage)." >&2
+staged="$(git diff --cached -U0 --diff-filter=ACM | grep -E '^\+[^+]' || true)"
+if [[ -z "${staged}" ]]; then
+  exit 0
+fi
+
+pattern='(AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|password[[:space:]]*=[[:space:]]*["'\''][^"'\'']{4,}["'\'']|api_key[[:space:]]*=[[:space:]]*["'\''][^"'\'']{4,}["'\''])'
+if printf '%s\n' "${staged}" | grep -qE "${pattern}"; then
+  echo "ERROR: Potential secret detected in staged changes. Review with 'git diff --cached' (values intentionally not printed)." >&2
+  exit 1
+fi
