@@ -315,6 +315,14 @@ ship(Path({str(self.repo)!r}), "add sub()", library_root=LIB,
         out_big = self.ship({"senior-developer": big})
         self.assert_untouched(out_big, "changed lines (limit")
 
+    def test_renamed_and_modified_file_secret_is_held_back(self) -> None:
+        fake_aws = "AKIA" + "IOSFODNN7EXAMPLE"
+        script = f"mv calc.py math_helpers.py; printf '\\nTOKEN = \"{fake_aws}\"\\n' >> math_helpers.py"
+        out = self.ship({"senior-developer": script})
+        self.assert_untouched(out, "secret pattern")
+        self.assertIn("math_helpers.py", " ".join(out.reasons))
+        self.assertNotIn(fake_aws, " ".join(out.reasons))
+
     def test_two_developers_are_joined_and_a_clash_goes_to_the_senior(self) -> None:
         plan = ('{"tasks": [{"agent": "backend-developer", "goal": "a"}, {"agent": "devops-engineer", "goal": "b"}]}')
         out = self.ship({"backend-developer": GOOD + "; echo 1 > one.txt", "devops-engineer": "echo 2 > two.txt; echo '# x' >> calc.py"},
