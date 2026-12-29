@@ -56,7 +56,7 @@ class ClaudeCLIAdapter:
         if req.isolation == "bare":
             cmd.append("--bare")
         else:
-            cmd.extend(["--setting-sources", "", "--disable-slash-commands", "--strict-mcp-config"])
+            cmd.extend(["--setting-sources", "", "--disable-slash-commands", "--strict-mcp-config", "--restricted"])
 
         if req.max_budget_usd is not None:
             cmd.extend(["--max-budget-usd", f"{req.max_budget_usd:.2f}"])

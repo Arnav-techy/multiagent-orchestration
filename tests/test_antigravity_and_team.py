@@ -202,6 +202,7 @@ class ClaudeAdapterTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("--setting-sources") + 1], "")
             self.assertIn("--disable-slash-commands", cmd)
             self.assertIn("--strict-mcp-config", cmd)
+            self.assertIn("--restricted", cmd)
             self.assertIn("--disallowedTools", cmd)
             self.assertIn("Bash,Write,Edit", cmd[cmd.index("--disallowedTools") + 1])
 

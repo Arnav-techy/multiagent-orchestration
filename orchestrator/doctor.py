@@ -33,6 +33,7 @@ REQUIRED_CLAUDE_FLAGS = (
     "--permission-prompts",
     "--bare",
     "--strict-mcp-config",
+    "--restricted",
     "--agents",
     "--plugin-dir",
     "--max-budget-usd",
