@@ -17,9 +17,15 @@ class NetgateTests(unittest.TestCase):
                 netgate.public_address(host, 80)
         self.assertEqual(netgate.public_address("1.1.1.1", 443), ("1.1.1.1", 443))
 
-    def _ask(self, request: bytes, reply: bytes = b"") -> tuple[bytes, list[bytes]]:
+    def _ask(
+        self,
+        request: bytes,
+        reply: bytes = b"",
+        *,
+        allowed_hosts: frozenset[str] | None = frozenset({"example.com"}),
+    ) -> tuple[bytes, list[bytes]]:
         seen: list[bytes] = []
-        with socket.create_server(("127.0.0.1", 0)) as server, netgate.gate() as path:
+        with socket.create_server(("127.0.0.1", 0)) as server, netgate.gate(allowed_hosts=allowed_hosts) as path:
             def _serve() -> None:
                 conn, _ = server.accept()
                 with conn:
@@ -44,10 +50,26 @@ class NetgateTests(unittest.TestCase):
         got, seen = self._ask(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n", b"bye")
         self.assertTrue(got.endswith(b"bye"))
         self.assertEqual(b"".join(seen)[-5:], b"hello")
-        got, seen = self._ask(b"GET http://example.com/a?b=1 HTTP/1.1\r\nHost: example.com\r\nProxy-Authorization: x\r\n\r\n", b"HTTP/1.1 200 OK\r\n\r\nhi")
-        self.assertTrue(got.endswith(b"hi"))
-        self.assertTrue(seen[0].startswith(b"GET /a?b=1 HTTP/1.1\r\n"))
-        self.assertNotIn(b"Proxy-", seen[0])
+        # Plain HTTP on port 80 is blocked under the locked allowlist (port 443 only).
+        got_80, _ = self._ask(b"GET http://example.com/a?b=1 HTTP/1.1\r\nHost: example.com\r\n\r\n", b"HTTP/1.1 200 OK\r\n\r\nhi")
+        self.assertIn(b"403", got_80)
+        # In explicit log_only discovery mode, plain HTTP proxy header stripping still works.
+        with socket.create_server(("127.0.0.1", 0)) as server, netgate.gate(log_only=True) as path:
+            seen_http: list[bytes] = []
+            def _srv() -> None:
+                conn, _ = server.accept()
+                with conn:
+                    seen_http.append(conn.recv(65536))
+                    conn.sendall(b"HTTP/1.1 200 OK\r\n\r\nhi")
+            threading.Thread(target=_srv, daemon=True).start()
+            with mock.patch("runner.netgate.public_address", return_value=server.getsockname()), socket.socket(socket.AF_UNIX) as c:
+                c.settimeout(5)
+                c.connect(str(path))
+                c.sendall(b"GET http://example.com/a?b=1 HTTP/1.1\r\nHost: example.com\r\nProxy-Authorization: x\r\n\r\n")
+                got = c.recv(4096)
+            self.assertTrue(got.endswith(b"hi"))
+            self.assertTrue(seen_http[0].startswith(b"GET /a?b=1 HTTP/1.1\r\n"))
+            self.assertNotIn(b"Proxy-", seen_http[0])
 
     def test_garbage_is_refused(self) -> None:
         with netgate.gate() as path, socket.socket(socket.AF_UNIX) as c:
@@ -72,11 +94,39 @@ class NetgateTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 netgate.public_address("rebind.example.com", 443)
 
-        # Characterization of current pre-2.2 behavior: non-443 ports and IP literals on public IPs are allowed.
-        self.assertEqual(netgate.public_address("1.1.1.1", 80), ("1.1.1.1", 80))
-        self.assertEqual(netgate.public_address("1.1.1.1", 8080), ("1.1.1.1", 8080))
-        got, _ = self._ask(b"CONNECT example.com:8080 HTTP/1.1\r\n\r\n", b"ok8080")
-        self.assertTrue(got.endswith(b"ok8080"))
+        # Strict enforcement: non-443 ports and IP-literal CONNECTs are rejected even for allowlisted hosts.
+        got_8080, _ = self._ask(b"CONNECT example.com:8080 HTTP/1.1\r\n\r\n", b"nope")
+        self.assertIn(b"403", got_8080)
+        got_ip, _ = self._ask(b"CONNECT 1.1.1.1:443 HTTP/1.1\r\n\r\n", b"nope")
+        self.assertIn(b"403", got_ip)
+
+    def test_fail_closed_defaults_and_locked_engine_allowlists(self) -> None:
+        import io
+        from contextlib import redirect_stderr
+
+        # No engine and no allowlist -> deny-all (fail closed).
+        with netgate.gate() as path, socket.socket(socket.AF_UNIX) as c:
+            c.settimeout(5)
+            c.connect(str(path))
+            c.sendall(b"CONNECT api.anthropic.com:443 HTTP/1.1\r\n\r\n")
+            self.assertIn(b"403", c.recv(1000))
+        self.assertEqual(netgate.allowlist_for_engine("unknown-engine"), frozenset())
+
+        # Locked lists exclude telemetry, updater, avatar, www.googleapis.com, storage, and mcp-proxy.
+        agy_list = netgate.allowlist_for_engine("antigravity")
+        self.assertEqual(agy_list, frozenset({"daily-cloudcode-pa.googleapis.com", "aicode.googleapis.com", "oauth2.googleapis.com"}))
+        for banned in ("www.googleapis.com", "storage.googleapis.com", "play.googleapis.com", "lh3.googleusercontent.com"):
+            self.assertNotIn(banned, agy_list)
+        claude_list = netgate.allowlist_for_engine("claude")
+        self.assertEqual(claude_list, frozenset({"api.anthropic.com"}))
+        for banned in ("http-intake.logs.us5.datadoghq.com", "mcp-proxy.anthropic.com"):
+            self.assertNotIn(banned, claude_list)
+
+        # log_only=True emits a loud stderr warning.
+        err = io.StringIO()
+        with redirect_stderr(err), netgate.gate(log_only=True):
+            pass
+        self.assertIn("WARNING: netgate running in LOG-ONLY mode", err.getvalue())
 
     def test_allowlist_enforces_exact_host_port_443_no_ip_literals_and_logs(self) -> None:
         import tempfile

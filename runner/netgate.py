@@ -24,6 +24,25 @@ INSIDE_SOCKET = "/run/amx-net.sock"
 INSIDE_SCRIPT = "/run/amx-net.py"
 _LOG_LOCK = threading.Lock()
 
+# Locked per-engine exact hostname allowlists (port 443 only; no wildcards, no storage, no telemetry).
+ENGINE_ALLOWLISTS: dict[str, frozenset[str]] = {
+    "antigravity": frozenset({
+        "daily-cloudcode-pa.googleapis.com",
+        "aicode.googleapis.com",
+        "oauth2.googleapis.com",
+    }),
+    "claude": frozenset({
+        "api.anthropic.com",
+    }),
+}
+
+
+def allowlist_for_engine(engine: str | None) -> frozenset[str]:
+    """Return the locked allowlist for `engine`, failing closed to deny-all when unknown."""
+    if not engine:
+        return frozenset()
+    return ENGINE_ALLOWLISTS.get(engine, frozenset())
+
 
 def is_ip_literal(host: str) -> bool:
     """True when `host` is an IPv4/IPv6 literal (including decimal/octal/hex IPv4 forms)."""
@@ -162,19 +181,30 @@ def _accept(server: socket.socket, handle) -> None:
 def gate(
     *,
     allowed_hosts: frozenset[str] | None = None,
+    engine: str | None = None,
+    log_only: bool = False,
     log_path: Path | None = None,
 ) -> Iterator[Path]:
     """Run the proxy outside the sandbox and yield its socket file.
 
-    When `AGENTMAXXING_NETGATE_LOG` is set and `log_path` is omitted, requests are appended to that file.
+    Fails closed to deny-all when neither `allowed_hosts` nor a known `engine` is given,
+    unless `log_only=True` is passed explicitly (which emits a loud warning).
     """
+    if log_only:
+        sys.stderr.write("WARNING: netgate running in LOG-ONLY mode — allowing all public IPs for discovery!\n")
+        effective_allowed: frozenset[str] | None = None
+    elif allowed_hosts is not None:
+        effective_allowed = allowed_hosts
+    else:
+        effective_allowed = allowlist_for_engine(engine)
+
     env_log = os.environ.get("AGENTMAXXING_NETGATE_LOG")
     resolved_log = log_path or (Path(env_log) if env_log else None)
     with tempfile.TemporaryDirectory(prefix="amx-net-") as tmp, socket.socket(socket.AF_UNIX) as server:
         path = Path(tmp) / "net"
         server.bind(str(path))
         server.listen(64)
-        handler = lambda conn: _serve_proxy(conn, allowed_hosts=allowed_hosts, log_path=resolved_log)
+        handler = lambda conn: _serve_proxy(conn, allowed_hosts=effective_allowed, log_path=resolved_log)
         threading.Thread(target=_accept, args=(server, handler), daemon=True).start()
         try:
             yield path

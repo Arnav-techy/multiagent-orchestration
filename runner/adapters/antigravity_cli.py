@@ -77,7 +77,7 @@ class AntigravityCLIAdapter:
             if sandbox_problem() is None:
                 cmd = self.build_command(req, sandboxed=True)
                 with sandboxed(
-                    cmd, req.cwd, workspace=req.workspace, writable=writes, agent=True, deps_store=req.deps_store
+                    cmd, req.cwd, workspace=req.workspace, writable=writes, agent=True, engine="antigravity", deps_store=req.deps_store
                 ) as wrapped:
                     proc = run_limited(wrapped, timeout=req.timeout_sec)
             else:

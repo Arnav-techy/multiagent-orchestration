@@ -108,6 +108,7 @@ def sandboxed(
     writable: bool = True,
     network: bool = True,
     agent: bool = False,
+    engine: str | None = None,
     deps_store: Path | None = None,
 ) -> Iterator[list[str]]:
     """Yield `cmd` wrapped so it can only change `workspace` (or, without one, `repo` except its `.git`).
@@ -170,7 +171,7 @@ def sandboxed(
         if not (agent and network):
             yield [*args, "--chdir", str(repo), "--", *cmd]
             return
-        with netgate.gate() as sock:
+        with netgate.gate(engine=engine) as sock:
             for key, value in netgate.proxy_env().items():
                 args += ["--setenv", key, value]
             args += ["--ro-bind", str(sock), netgate.INSIDE_SOCKET, "--ro-bind", netgate.__file__, netgate.INSIDE_SCRIPT]
