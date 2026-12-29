@@ -54,12 +54,14 @@ jobs:
           import re, sys
           from pathlib import Path
           text = Path("test-output.log").read_text(encoding="utf-8")
-          m = re.search(r"OK \(([^)]*)\)", text)
-          if m and "skipped=" in m.group(1):
-              skips = re.findall(r"^(test_\S+.*)\.\.\. skipped .*$", text, re.M)
-              print(f"ERROR: {len(skips)} test(s) skipped in CI ({m.group(1)}):", file=sys.stderr)
-              for s in skips:
-                  print(f"  - {s}", file=sys.stderr)
+          skips = re.findall(r"^(test_\S+.*)\.\.\. skipped (.*)$", text, re.M)
+          # Only live CLI engine-login tests may skip in CI (no paid LLM credentials in GitHub Actions).
+          allowed_skip = re.compile(r"CLI not installed|unavailable|not signed in|not logged in")
+          bad_skips = [(name, reason) for name, reason in skips if not allowed_skip.search(reason)]
+          if bad_skips:
+              print(f"ERROR: {len(bad_skips)} non-CLI test(s) skipped in CI:", file=sys.stderr)
+              for name, reason in bad_skips:
+                  print(f"  - {name}: {reason}", file=sys.stderr)
               sys.exit(1)
-          print("Zero skipped tests verified.")
+          print(f"Verified zero sandbox/non-CLI skips ({len(skips)} live CLI login skip(s) allowed).")
           PY
