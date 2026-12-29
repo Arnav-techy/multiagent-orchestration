@@ -38,9 +38,9 @@ class Shadow:
         if not (git_dir / "HEAD").is_file():
             git_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             self.git("init", "-q")
-            # Exact bytes: no line-ending, filter or LFS conversion.
-            (git_dir / "info").mkdir(exist_ok=True)
-            (git_dir / "info" / "attributes").write_text("* -text -filter -ident -working-tree-encoding\n")
+        # Exact bytes: no line-ending, filter or LFS conversion. `!diff`: a repo cannot hide its changes from reviewers.
+        (git_dir / "info").mkdir(exist_ok=True)
+        (git_dir / "info" / "attributes").write_text("* -text -filter -ident -working-tree-encoding !diff\n")
 
     def git(self, *args: str, check: bool = True, data: bytes | None = None, env: dict | None = None) -> bytes:
         full = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}

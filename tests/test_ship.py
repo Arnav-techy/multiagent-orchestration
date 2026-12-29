@@ -145,6 +145,17 @@ class ShipTests(SafetyCase):
             with self.subTest(script):
                 self.assert_untouched(self.ship({"senior-developer": f"{GOOD}; {script}"}), reason)
 
+    def test_repo_cannot_hide_changes_from_the_gate_or_reviewers(self) -> None:
+        key = "AKIA" + "ABCDEFGHIJKLMNOP"  # fake, split so that secret scanners ignore this file
+        (self.repo / ".gitattributes").write_text("*.py -diff\n")
+        _git(self.repo, "add", ".gitattributes")
+        self.before = _tree(self.repo)
+        out = self.ship({"senior-developer": f"{GOOD}; echo '# {key}' >> calc.py"})
+        self.assert_untouched(out, "secret pattern")
+        self.assertTrue(any(a == "security-auditor" and "def sub" in p for a, p in self.team.calls))
+        self.assert_untouched(self.ship({"senior-developer": f"{GOOD}; printf '++ {key}\\n' > notes.md"}), "secret pattern")
+        self.assert_untouched(self.ship({"senior-developer": f"{GOOD}; printf 'a\\0b' > data.bin"}), "binary file")
+
     def test_new_test_settings_cannot_switch_tests_off(self) -> None:
         for name, text in (("conftest.py", "collect_ignore_glob = ['*']"), ("pytest.ini", "[pytest]")):
             with self.subTest(name):

@@ -265,11 +265,9 @@ def _scan_diff_content(shadow: Shadow, base: str, final: str, changes: Sequence[
     for status, rel in changes:
         if status == "D":
             continue
-        diff = os.fsdecode(shadow.git("diff", "-U0", "--no-color", "--no-ext-diff", base, final, "--", f":(literal){rel}"))
+        diff = os.fsdecode(shadow.git("diff", "-U0", "--text", "--no-color", "--no-ext-diff", base, final, "--", f":(literal){rel}"))
         added_lines: list[str] = []
-        for line in diff.splitlines():
-            if line.startswith("+++") or line.startswith("---"):
-                continue
+        for line in diff.partition("\n@@")[2].split("\n"):
             if line.startswith("+"):
                 total_changed_lines += 1
                 added_lines.append(line[1:])
@@ -299,6 +297,8 @@ def held_back(shadow: Shadow, base: str, final: str, base_dir: Path, work: Path,
             reasons.append(f"adds or changes something that is not a plain file: {rel}")
         elif path.stat().st_size > MAX_FILE_BYTES:
             reasons.append(f"large file: {rel}")
+        elif b"\0" in path.read_bytes():
+            reasons.append(f"binary file, which reviewers cannot read: {rel}")
         if status == "T":
             reasons.append(f"changes the type of {rel}")
         if is_secret_file(rel, patterns):
