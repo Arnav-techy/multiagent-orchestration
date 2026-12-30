@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from typing import Any, Sequence
 
 from orchestrator.schema import SchemaError
@@ -60,6 +61,7 @@ class BusMessage:
     mentions: tuple[str, ...] = ()
     reply_to: int | None = None
     cost_usd: float = 0.0
+    tokens: int = 0
     is_done: bool = False
 
 
@@ -89,9 +91,13 @@ class BusState:
     max_messages: int = 30
     max_ping_pong: int = 6
     max_cost_usd: float = 5.0
+    max_tokens: int = 150_000
+    token_alert_threshold: int = 100_000
     message_count: int = 0
     agent_message_count: int = 0
     total_cost_usd: float = 0.0
+    total_tokens: int = 0
+    token_alert_emitted: bool = False
     last_pair: list[str] = field(default_factory=list)
     pair_streak: int = 0
     created_at: str = field(default_factory=_utc_now)
@@ -150,6 +156,8 @@ class TerminalBus:
         max_messages: int = 30,
         max_ping_pong: int = 6,
         max_cost_usd: float = 5.0,
+        max_tokens: int = 150_000,
+        token_alert_threshold: int = 100_000,
     ) -> BusState:
         """Create or return existing BusState with configured guardrails."""
         def _op() -> BusState:
@@ -160,6 +168,8 @@ class TerminalBus:
                 max_messages=max_messages,
                 max_ping_pong=max_ping_pong,
                 max_cost_usd=max_cost_usd,
+                max_tokens=max_tokens,
+                token_alert_threshold=token_alert_threshold,
             )
             self._save_state_unlocked(state)
             return state
@@ -316,6 +326,7 @@ class TerminalBus:
         mentions: Sequence[str] | None = None,
         reply_to: int | None = None,
         cost_usd: float = 0.0,
+        tokens: int = 0,
         is_done: bool = False,
     ) -> BusMessage:
         """Append a message atomically with deterministic loop, hop, and cost guardrails."""
@@ -343,6 +354,7 @@ class TerminalBus:
                 mentions=tuple(parsed_mentions),
                 reply_to=reply_to,
                 cost_usd=float(cost_usd or 0.0),
+                tokens=max(0, int(tokens or 0)),
                 is_done=is_done or ("[done]" in body.lower()),
             )
 
@@ -357,6 +369,18 @@ class TerminalBus:
 
             state.message_count += 1
             state.total_cost_usd = round(state.total_cost_usd + msg.cost_usd, 6)
+            state.total_tokens += msg.tokens
+
+            if (
+                state.token_alert_threshold > 0
+                and not state.token_alert_emitted
+                and state.total_tokens >= state.token_alert_threshold
+            ):
+                state.token_alert_emitted = True
+                sys.stderr.write(
+                    f"[ALERT] Bus '{self.bus_id}' crossed {state.token_alert_threshold:,} tokens "
+                    f"(current={state.total_tokens:,}). Check for an infinite loop or a long session.\n"
+                )
 
             if sender_kind == "human":
                 # Human intervention resets ping-pong streak cleanly
@@ -383,6 +407,12 @@ class TerminalBus:
                 if state.agent_message_count >= state.max_messages:
                     state.status = "paused"
                     state.pause_reason = f"max_messages ({state.max_messages}) reached"
+                elif state.max_tokens > 0 and state.total_tokens >= state.max_tokens:
+                    state.status = "paused"
+                    state.pause_reason = (
+                        f"max_tokens ({state.total_tokens:,}/{state.max_tokens:,}) reached — "
+                        f"check for an infinite loop or run `agentmaxxing term resume {self.bus_id}`"
+                    )
                 elif state.total_cost_usd >= state.max_cost_usd:
                     state.status = "paused"
                     state.pause_reason = f"max_cost_usd ({state.max_cost_usd:.2f}) reached"
@@ -420,6 +450,8 @@ class TerminalBus:
             state.pause_reason = None
             state.agent_message_count = 0
             state.total_cost_usd = 0.0
+            state.total_tokens = 0
+            state.token_alert_emitted = False
             state.pair_streak = 0
             state.last_pair = []
             self._save_state_unlocked(state)

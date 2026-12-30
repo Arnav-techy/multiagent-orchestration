@@ -366,6 +366,7 @@ class TerminalWorker:
                                 msg_type="error",
                                 reply_to=msg.seq,
                                 cost_usd=resp.cost_usd or 0.0,
+                                tokens=(resp.input_tokens or 0) + (resp.output_tokens or 0),
                             )
                             self.output_fn(f"[{self.name}] ! error: {resp.error_type}: {resp.error_message}")
                         elif resp.content.strip():
@@ -378,6 +379,7 @@ class TerminalWorker:
                                 msg_type="done" if "[done]" in resp.content.lower() else "reply",
                                 reply_to=msg.seq,
                                 cost_usd=resp.cost_usd or 0.0,
+                                tokens=(resp.input_tokens or 0) + (resp.output_tokens or 0),
                             )
                             self.output_fn(f"[{self.name}] -> #{posted.seq}: {posted.body[:120]}")
                     except SchemaError as exc:

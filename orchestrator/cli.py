@@ -68,7 +68,8 @@ AGENT_ALIASES: dict[str, str] = {
 
 KNOWN_SUBCOMMANDS: frozenset[str] = frozenset({
     "run", "swarm", "say", "stop", "init", "list", "enable", "disable", "build",
-    "doctor", "antigravity", "auth", "trust", "uninstall", "import", "eval", "promote", "review",
+    "doctor", "antigravity", "auth", "trust", "completion", "_complete",
+    "uninstall", "import", "eval", "promote", "review",
     "room", "worktree", "memory", "term",
     "checkpoint", "undo", "ship", "apply",
 })
@@ -616,6 +617,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--record-baseline", action="store_true")
     p_doc.add_argument("--json", action="store_true")
 
+    # completion & internal _complete
+    p_comp = sub.add_parser("completion", help="Print shell tab-completion script (bash, zsh, fish).")
+    p_comp.add_argument("shell", choices=["bash", "zsh", "fish"])
+    p_cint = sub.add_parser("_complete", help=argparse.SUPPRESS)
+    p_cint.add_argument("prev", nargs="?", default="")
+    p_cint.add_argument("cur", nargs="?", default="")
+
     # trust (user-side canonical-path trust store)
     p_trust = sub.add_parser("trust", help="Manage explicit repo trust levels (~/.orchestrator/trust.json).")
     p_trust.add_argument("path", nargs="?", type=Path, default=None, help="Directory to trust, untrust, or check.")
@@ -842,6 +850,33 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint returning process exit code."""
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     library_candidate, rest_argv = _split_global_flags(raw_argv)
+    if not rest_argv and argv is None and sys.stdin.isatty() and sys.stdout.isatty():
+        from orchestrator.completion import interactive_pick
+
+        picked = interactive_pick(
+            library_candidate.resolve(),
+            commands=tuple(sorted(c for c in KNOWN_SUBCOMMANDS if not c.startswith("_"))),
+            aliases=AGENT_ALIASES,
+        )
+        if not picked:
+            return 0
+        raw_argv = [*raw_argv, *picked]
+        library_candidate, rest_argv = _split_global_flags(raw_argv)
+    if rest_argv and rest_argv[0] == "_complete":
+        from orchestrator.completion import complete_tokens
+
+        prev_tok = rest_argv[1] if len(rest_argv) > 1 else ""
+        cur_tok = rest_argv[2] if len(rest_argv) > 2 else ""
+        items = complete_tokens(
+            library_candidate.resolve(),
+            prev_tok,
+            cur_tok,
+            commands=tuple(sorted(c for c in KNOWN_SUBCOMMANDS if not c.startswith("_"))),
+            aliases=AGENT_ALIASES,
+        )
+        if items:
+            print("\n".join(items))
+        return 0
     if rest_argv and not rest_argv[0].startswith("-") and rest_argv[0] not in KNOWN_SUBCOMMANDS:
         try:
             return _handle_shorthand(library_candidate.resolve(), rest_argv)
@@ -941,6 +976,26 @@ def main(argv: Sequence[str] | None = None) -> int:
                 for chk in report.checks:
                     print(f"[{chk.status}] {chk.name}: {chk.detail}")
             return 0 if report.passed else 1
+
+        if args.command == "completion":
+            from orchestrator.completion import render_completion_script
+
+            print(render_completion_script(args.shell), end="")
+            return 0
+
+        if args.command == "_complete":
+            from orchestrator.completion import complete_tokens
+
+            items = complete_tokens(
+                library_root,
+                args.prev,
+                args.cur,
+                commands=tuple(sorted(c for c in KNOWN_SUBCOMMANDS if not c.startswith("_"))),
+                aliases=AGENT_ALIASES,
+            )
+            if items:
+                print("\n".join(items))
+            return 0
 
         if args.command == "trust":
             from orchestrator.trust import get_trust, list_trusted, set_trust
@@ -1199,7 +1254,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if args.json:
                     print(json.dumps({"state": asdict(st), "peers": {k: asdict(v) for k, v in reg.items()}}, indent=2))
                 else:
-                    print(f"Bus '{st.bus_id}': status={st.status} messages={st.message_count} (agent={st.agent_message_count}/{st.max_messages}) cost=${st.total_cost_usd:.4f}/${st.max_cost_usd:.2f}")
+                    alert = " [TOKEN ALERT]" if st.token_alert_emitted else ""
+                    print(
+                        f"Bus '{st.bus_id}': status={st.status} messages={st.message_count} "
+                        f"(agent={st.agent_message_count}/{st.max_messages}) "
+                        f"tokens={st.total_tokens:,}/{st.max_tokens:,}{alert} "
+                        f"cost=${st.total_cost_usd:.4f}/${st.max_cost_usd:.2f}"
+                    )
                     if st.pause_reason:
                         print(f"  reason: {st.pause_reason}")
                     for peer in reg.values():
