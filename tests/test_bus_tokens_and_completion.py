@@ -106,6 +106,14 @@ class TokenGuardrailAndCompletionTests(unittest.TestCase):
             self.assertEqual(complete_tokens(lib, "--engine", "c", commands=cmds, aliases=AGENT_ALIASES), ["claude", "cmd", "codex"])
             self.assertEqual(complete_tokens(lib, "--skill", "my-", commands=cmds, aliases=AGENT_ALIASES), ["my-review"])
             self.assertIn("--swarm", complete_tokens(lib, "demo-backend", "--s", commands=cmds, aliases=AGENT_ALIASES))
+            # After picking an agent, suggest flags instead of repeating agent names.
+            after_agent = complete_tokens(lib, "demo-backend", "", commands=cmds, aliases=AGENT_ALIASES, line="agentmaxxing demo-backend ")
+            self.assertIn("--swarm", after_agent)
+            self.assertIn("--prompt", after_agent)
+            self.assertNotIn("demo-backend", after_agent)
+            # Inside --prompt, return NO suggestions at all.
+            self.assertEqual(complete_tokens(lib, "--prompt", "", commands=cmds, aliases=AGENT_ALIASES, line="agentmaxxing demo-backend --prompt "), [])
+            self.assertEqual(complete_tokens(lib, '"fix', "auth", commands=cmds, aliases=AGENT_ALIASES, line='agentmaxxing demo-backend --prompt "fix auth'), [])
 
             for shell in ("bash", "zsh", "fish"):
                 script = render_completion_script(shell)

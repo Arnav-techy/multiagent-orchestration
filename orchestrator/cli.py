@@ -867,12 +867,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         prev_tok = rest_argv[1] if len(rest_argv) > 1 else ""
         cur_tok = rest_argv[2] if len(rest_argv) > 2 else ""
+        line_tok = rest_argv[3] if len(rest_argv) > 3 else ""
         items = complete_tokens(
             library_candidate.resolve(),
             prev_tok,
             cur_tok,
             commands=tuple(sorted(c for c in KNOWN_SUBCOMMANDS if not c.startswith("_"))),
             aliases=AGENT_ALIASES,
+            line=line_tok,
         )
         if items:
             print("\n".join(items))
@@ -992,6 +994,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.cur,
                 commands=tuple(sorted(c for c in KNOWN_SUBCOMMANDS if not c.startswith("_"))),
                 aliases=AGENT_ALIASES,
+                line=args.line if hasattr(args, "line") else "",
             )
             if items:
                 print("\n".join(items))
