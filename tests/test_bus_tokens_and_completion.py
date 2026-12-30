@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 from orchestrator.cli import AGENT_ALIASES, KNOWN_SUBCOMMANDS, main as cli_main
-from orchestrator.completion import complete_tokens, render_completion_script
+from orchestrator.completion import build_picker_rows, complete_tokens, render_completion_script
 from runner.bus import TerminalBus
 
 
@@ -125,6 +125,15 @@ class TokenGuardrailAndCompletionTests(unittest.TestCase):
             )
             self.assertEqual(proc_script.returncode, 0, proc_script.stderr)
             self.assertIn("complete -F _agentmaxxing_complete agentmaxxing", proc_script.stdout)
+
+            # Picker rows: names only for agents and skills; keep 'subcommand' for commands.
+            rows = build_picker_rows(lib, commands=("ship", "review", "_complete"))
+            self.assertIn("agent\tdemo-backend", rows)
+            self.assertIn("skill\tmy-review", rows)
+            self.assertIn("cmd\tship\tsubcommand", rows)
+            self.assertIn("cmd\treview\tsubcommand", rows)
+            self.assertFalse(any(r.startswith("cmd\t_complete") for r in rows))
+            self.assertFalse(any("demo skill" in r for r in rows))
 
 
 if __name__ == "__main__":

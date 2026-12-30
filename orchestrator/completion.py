@@ -108,6 +108,25 @@ complete -c agentmaxxing -f -a '(agentmaxxing _complete (commandline -ct) (comma
     raise ValueError(f"Unsupported shell '{shell}' (expected bash, zsh, or fish)")
 
 
+def build_picker_rows(
+    library_root: Path,
+    *,
+    commands: tuple[str, ...],
+) -> list[str]:
+    """Build picker rows: names only for agents and skills; keep label for commands."""
+    cat = discover_library(library_root, include_examples=False)
+    rows: list[str] = []
+    for name in sorted(cat.agents):
+        rows.append(f"agent\t{name}")
+    for name in sorted(cat.skills):
+        rows.append(f"skill\t{name}")
+    for cmd in sorted(commands):
+        if cmd.startswith("_"):
+            continue
+        rows.append(f"cmd\t{cmd}\tsubcommand")
+    return rows
+
+
 def interactive_pick(
     library_root: Path,
     *,
@@ -116,24 +135,15 @@ def interactive_pick(
 ) -> list[str] | None:
     """Open an interactive `fzf` dropdown of agents, skills, and commands when run bare in a TTY."""
     fzf_bin = shutil.which("fzf")
-    cat = discover_library(library_root, include_examples=False)
-    rows: list[str] = []
-    for name in sorted(cat.agents):
-        spec = cat.agents[name]
-        rows.append(f"agent\t{name}\t{spec.description}")
-    for name in sorted(cat.skills):
-        spec = cat.skills[name]
-        rows.append(f"skill\t{name}\t{spec.description}")
-    for cmd in sorted(commands):
-        if cmd.startswith("_"):
-            continue
-        rows.append(f"cmd\t{cmd}\tsubcommand")
+    rows = build_picker_rows(library_root, commands=commands)
 
     if not fzf_bin:
         print("Available targets (install fzf for an interactive dropdown):")
         for r in rows:
-            kind, name, desc = r.split("\t", 2)
-            print(f"  [{kind:5s}] {name:26s} {desc[:70]}")
+            parts = r.split("\t")
+            kind, name = parts[0], parts[1]
+            extra = f" {parts[2]}" if len(parts) > 2 else ""
+            print(f"  [{kind:5s}] {name:26s}{extra}")
         print("\nTip: enable Tab dropdowns with: eval \"$(agentmaxxing completion bash)\"")
         return None
 
@@ -146,7 +156,8 @@ def interactive_pick(
     )
     if proc.returncode != 0 or not proc.stdout.strip():
         return None
-    kind, chosen, _ = proc.stdout.strip().split("\t", 2)
+    parts = proc.stdout.strip().split("\t")
+    kind, chosen = parts[0], parts[1]
     if kind == "cmd":
         return [chosen]
     mode = input(f"Selected {kind} '{chosen}'. Press Enter to run, type 's' for --swarm, or type a prompt: ").strip()
