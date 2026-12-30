@@ -13,6 +13,8 @@ import time
 from typing import Any, Callable, Sequence
 
 from orchestrator.discovery import discover_library
+from orchestrator.format_out import format_event_line, print_agent_output, thinking_spinner
+from orchestrator.memory import sanitize_terminal_text
 from orchestrator.schema import PermissionTier, SchemaError
 from runner.adapters.antigravity_cli import AntigravityCLIAdapter
 from runner.adapters.base import SeatRequest, SeatResponse
@@ -52,6 +54,7 @@ def _resolve_system_prompt(
         catalog = discover_library(library_root, include_examples=False)
         if catalog.errors:
             raise SchemaError("Library errors:\n" + "\n".join(catalog.errors))
+        preloaded: set[str] = set()
         if agent_name:
             if agent_name not in catalog.agents:
                 raise SchemaError(f"Agent '{agent_name}' not found in library/agents/")
@@ -60,8 +63,11 @@ def _resolve_system_prompt(
             parts.append(spec.body.strip())
             for s_name in spec.skills:
                 if s_name in catalog.skills:
+                    preloaded.add(s_name)
                     parts.append(f"## Preloaded Skill: {s_name}\n\n{catalog.skills[s_name].body.strip()}")
         for s_name in skill_names:
+            if s_name in preloaded:
+                continue
             if s_name not in catalog.skills:
                 raise SchemaError(f"Skill '{s_name}' not found in library/skills/")
             parts.append(f"## Requested Skill: {s_name}\n\n{catalog.skills[s_name].body.strip()}")
@@ -162,6 +168,7 @@ class TerminalWorker:
         self.poll_interval = poll_interval
         self.per_turn_budget_usd = per_turn_budget_usd
         self.output_fn = output_fn
+        self._use_rich = output_fn is print
         self._stop_requested = False
         self._in_turn = False
 
@@ -203,7 +210,17 @@ class TerminalWorker:
             )
         finally:
             self._in_turn = prev_in_turn
-        self.output_fn(f"[{self.name}] checkpoint {cp_id} (restore with: agentmaxxing undo {cp_id})")
+        self.output_fn(
+            format_event_line(
+                "◆",
+                f"{self.name} checkpoint",
+                f"{cp_id}  (undo: agentmaxxing undo {cp_id})",
+                tone="yellow",
+                plain_fallback=f"[{self.name}] checkpoint {cp_id} (restore with: agentmaxxing undo {cp_id})",
+            )
+            if self._use_rich
+            else f"[{self.name}] checkpoint {cp_id} (restore with: agentmaxxing undo {cp_id})"
+        )
         if self._stop_requested:
             raise _StopTurn()
         return None
@@ -241,12 +258,18 @@ class TerminalWorker:
         )
         if self.engine == "antigravity":
             assert self._antigravity is not None
-            return self._antigravity.invoke(req)
+            return self._invoke_with_spinner(self._antigravity.invoke, req, msg)
         if self.engine == "claude":
             assert self._claude is not None
-            return self._claude.invoke(req)
+            return self._invoke_with_spinner(self._claude.invoke, req, msg)
         assert self._codex is not None
-        return self._codex.invoke(req)
+        return self._invoke_with_spinner(self._codex.invoke, req, msg)
+
+    def _invoke_with_spinner(self, invoke_fn: Callable[[SeatRequest], SeatResponse], req: SeatRequest, msg: BusMessage) -> SeatResponse:
+        if not self._use_rich:
+            return invoke_fn(req)
+        with thinking_spinner(f"Running {self.name} ({self.engine}) — #{msg.seq}"):
+            return invoke_fn(req)
 
     def run(self, *, once: bool = False, start_from_head: bool = False) -> int:
         """Register peer, poll bus, wake on matching messages, and reply autonomously."""
@@ -278,8 +301,17 @@ class TerminalWorker:
         )
         cursor = entry.cursor
         session_id = entry.session_id
+        plain_online = f"[{self.name}] online (bus={self.bus.bus_id}, engine={self.engine}, tier={self.tier.value}, cursor={cursor})"
         self.output_fn(
-            f"[{self.name}] online (bus={self.bus.bus_id}, engine={self.engine}, tier={self.tier.value}, cursor={cursor})"
+            format_event_line(
+                "●",
+                f"{self.name} · {self.engine} · {self.tier.value}",
+                f"bus={self.bus.bus_id}, cursor={cursor} (waiting for @{self.name})",
+                tone="green",
+                plain_fallback=plain_online,
+            )
+            if self._use_rich
+            else plain_online
         )
 
         try:
@@ -320,7 +352,18 @@ class TerminalWorker:
                         continue
 
                     self.bus.update_peer(self.name, status="busy", cursor=cursor, session_id=session_id)
-                    self.output_fn(f"[{self.name}] <- #{msg.seq} from @{msg.sender}: {msg.body[:120]}")
+                    plain_in = f"[{self.name}] <- #{msg.seq} from @{msg.sender}: {msg.body[:120]}"
+                    self.output_fn(
+                        format_event_line(
+                            "←",
+                            f"#{msg.seq} from @{msg.sender}",
+                            msg.body[:160],
+                            tone="cyan",
+                            plain_fallback=plain_in,
+                        )
+                        if self._use_rich
+                        else plain_in
+                    )
 
                     stop_ev = threading.Event()
                     turn_done = False
@@ -368,7 +411,18 @@ class TerminalWorker:
                                 cost_usd=resp.cost_usd or 0.0,
                                 tokens=(resp.input_tokens or 0) + (resp.output_tokens or 0),
                             )
-                            self.output_fn(f"[{self.name}] ! error: {resp.error_type}: {resp.error_message}")
+                            plain_err = f"[{self.name}] ! error: {resp.error_type}: {resp.error_message}"
+                            self.output_fn(
+                                format_event_line(
+                                    "✖",
+                                    f"error ({resp.error_type})",
+                                    str(resp.error_message or ""),
+                                    tone="red",
+                                    plain_fallback=plain_err,
+                                )
+                                if self._use_rich
+                                else plain_err
+                            )
                         elif resp.content.strip():
                             posted = self.bus.post(
                                 self.name,
@@ -381,9 +435,23 @@ class TerminalWorker:
                                 cost_usd=resp.cost_usd or 0.0,
                                 tokens=(resp.input_tokens or 0) + (resp.output_tokens or 0),
                             )
-                            self.output_fn(f"[{self.name}] -> #{posted.seq}: {posted.body[:120]}")
+                            if self._use_rich:
+                                print_agent_output(resp.content, header=f"{self.name} · {self.engine} · #{posted.seq}")
+                            else:
+                                self.output_fn(f"[{self.name}] -> #{posted.seq}: {sanitize_terminal_text(posted.body[:120])}")
                     except SchemaError as exc:
-                        self.output_fn(f"[{self.name}] paused/blocked by bus guardrail: {exc}")
+                        plain_pause = f"[{self.name}] paused/blocked by bus guardrail: {exc}"
+                        self.output_fn(
+                            format_event_line(
+                                "●",
+                                "paused by guardrail",
+                                str(exc),
+                                tone="yellow",
+                                plain_fallback=plain_pause,
+                            )
+                            if self._use_rich
+                            else plain_pause
+                        )
 
                     self.bus.update_peer(self.name, status="idle", cursor=cursor, session_id=session_id)
                     handled = True

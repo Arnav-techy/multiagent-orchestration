@@ -8,7 +8,13 @@ import fcntl
 import hashlib
 import json
 from pathlib import Path
+import re
 from typing import Any
+
+from orchestrator.safety import atomic_write_text, inside
+from orchestrator.schema import SchemaError
+
+_SEAT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 
 
 @dataclass(frozen=True)
@@ -69,7 +75,9 @@ class CommitRevealBoard:
         is_error: bool = False,
     ) -> Path:
         """Stage a seat's draft outside `<repo>` so peer seats cannot read it mid-round."""
-        draft_path = self.drafts_dir / f"r{round_num}-{seat}.json"
+        if not _SEAT_NAME_RE.match(seat) or ".." in seat:
+            raise SchemaError(f"Invalid seat name '{seat}'")
+        draft_path = inside(self.drafts_dir, f"r{round_num}-{seat}.json")
         payload = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "round_num": round_num,
@@ -79,7 +87,7 @@ class CommitRevealBoard:
             "content": content,
             "is_error": is_error,
         }
-        draft_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        atomic_write_text(draft_path, json.dumps(payload, indent=2) + "\n")
         return draft_path
 
     def read_private_drafts(self, round_num: int) -> list[dict[str, Any]]:
@@ -150,4 +158,4 @@ class CommitRevealBoard:
                 f"## #{m.seq} — Round {m.round_num} | `{m.seat}` (`{m.engine}`) [{m.msg_type}]{flag}\n"
                 f"*{m.timestamp}*\n\n{m.content.strip()}\n"
             )
-        self.board_md.write_text("\n---\n\n".join(sections) + "\n", encoding="utf-8")
+        atomic_write_text(self.board_md, "\n---\n\n".join(sections) + "\n")

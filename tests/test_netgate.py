@@ -132,6 +132,52 @@ class NetgateTests(unittest.TestCase):
             pass
         self.assertIn("WARNING: netgate running in LOG-ONLY mode", err.getvalue())
 
+    def test_idle_client_times_out_cleanly(self) -> None:
+        with mock.patch.object(netgate, "HEADER_TIMEOUT_SEC", 0.1), netgate.gate() as path:
+            with socket.socket(socket.AF_UNIX) as c:
+                c.settimeout(2.0)
+                c.connect(str(path))
+                # Send no bytes: server must close after header timeout.
+                data = c.recv(1000)
+                self.assertEqual(data, b"")
+
+    def test_accept_enforces_max_concurrent_limit(self) -> None:
+        from pathlib import Path
+        import tempfile
+        import threading
+
+        release = threading.Event()
+        entered = threading.Event()
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = Path(tmp) / "p.sock"
+            server.bind(str(sock_path))
+            server.listen(8)
+
+            def _hold(conn: socket.socket) -> None:
+                entered.set()
+                release.wait(2.0)
+                conn.close()
+
+            t = threading.Thread(target=netgate._accept, args=(server, _hold), kwargs={"max_concurrent": 1}, daemon=True)
+            t.start()
+            c1 = socket.socket(socket.AF_UNIX)
+            try:
+                c1.connect(str(sock_path))
+                self.assertTrue(entered.wait(1.0))
+
+                c2 = socket.socket(socket.AF_UNIX)
+                c2.settimeout(1.0)
+                c2.connect(str(sock_path))
+                # Second connection exceeds max_concurrent=1 and must be closed immediately.
+                self.assertEqual(c2.recv(16), b"")
+                c2.close()
+            finally:
+                release.set()
+                c1.close()
+                server.close()
+                t.join(timeout=1.0)
+
     def test_allowlist_enforces_exact_host_port_443_no_ip_literals_and_logs(self) -> None:
         import tempfile
         from pathlib import Path

@@ -10,12 +10,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
-import os
 from pathlib import Path
 import subprocess
-import tempfile
 
-from orchestrator.safety import state_root
+from orchestrator.safety import atomic_write_text, state_root
 
 
 TRUST_LEVELS = ("trusted", "untrusted")
@@ -63,22 +61,7 @@ def _load_store() -> dict[str, dict]:
 
 def _save_store(data: dict[str, dict]) -> None:
     p = trust_store_path()
-    p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, tmp_name = tempfile.mkstemp(prefix=".trust-", suffix=".tmp", dir=p.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=2, sort_keys=True)
-            fh.write("\n")
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(tmp_name, 0o600)
-        os.replace(tmp_name, p)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+    atomic_write_text(p, json.dumps(data, indent=2, sort_keys=True) + "\n", mode=0o600)
 
 
 def get_trust(path: Path) -> TrustRecord:

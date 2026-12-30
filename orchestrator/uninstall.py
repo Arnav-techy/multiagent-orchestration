@@ -40,10 +40,15 @@ def uninstall_repo(
     report = UninstallReport()
     dirs_to_prune: list[Path] = []
 
+    is_global = False
     if manifest_path.is_file():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        is_global = bool(manifest.get("is_global", False))
         for entry in manifest.get("files", []):
             fpath = Path(entry["path"])
+            if fpath.is_symlink() or (not is_global and not fpath.resolve().is_relative_to(target_repo)):
+                report.skipped_modified.append(fpath)
+                continue
             if not fpath.is_file():
                 continue
             text = fpath.read_text(encoding="utf-8")
@@ -67,7 +72,9 @@ def uninstall_repo(
                 dirs_to_prune.append(fpath.parent.parent)
 
         for d_str in manifest.get("created_dirs", []):
-            dirs_to_prune.append(Path(d_str))
+            cand_dir = Path(d_str)
+            if not cand_dir.is_symlink() and (is_global or cand_dir.resolve().is_relative_to(target_repo)):
+                dirs_to_prune.append(cand_dir)
 
         if not report.skipped_modified:
             manifest_path.unlink()

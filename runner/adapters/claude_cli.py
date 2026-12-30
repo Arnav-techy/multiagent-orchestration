@@ -140,8 +140,19 @@ class ClaudeCLIAdapter:
                 error_type="invalid_json" if proc.returncode != 0 else None,
                 error_message=proc.stderr.strip() or None,
             )
+        if not isinstance(payload, dict):
+            return SeatResponse(
+                seat_name=req.seat_name,
+                engine="claude",
+                content=raw_out,
+                duration_ms=elapsed,
+                is_error=True,
+                error_type="invalid_json",
+                error_message="Expected JSON object from claude CLI",
+            )
 
-        usage = payload.get("usage") or {}
+        raw_usage = payload.get("usage")
+        usage = raw_usage if isinstance(raw_usage, dict) else {}
         is_err = bool(payload.get("is_error")) or proc.returncode != 0
         return SeatResponse(
             seat_name=req.seat_name,

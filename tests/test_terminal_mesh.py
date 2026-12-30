@@ -308,6 +308,63 @@ class TerminalMeshTests(unittest.TestCase):
                         except OSError:
                             pass
 
+    def test_multi_agent_shorthand_swarm_preserves_per_agent_skills(self) -> None:
+        from unittest import mock
+        from orchestrator.cli import _split_multi_agent_argv, main as cli_main
+        from orchestrator.schema import SchemaError
+        from runner.tmux_swarm import LaunchResult
+
+        # Unit: splits repeated `agent <name> [--skill ...] [--engine ...] [--tier ...]` cleanly.
+        primary, extras = _split_multi_agent_argv([
+            "backend-developer", "--skill", "ponytail",
+            "agent", "code-reviewer", "--skill", "ponytail-review", "--engine", "claude", "--tier", "T2",
+            "--swarm", "--prompt", "work together agent ignored",
+        ])
+        self.assertEqual(primary, ["backend-developer", "--skill", "ponytail", "--swarm", "--prompt", "work together agent ignored"])
+        self.assertEqual(extras, [("code-reviewer", ["ponytail-review"], "claude", "T2")])
+
+        # Unit: missing agent name after repeated `agent` raises SchemaError.
+        with self.assertRaises(SchemaError):
+            _split_multi_agent_argv(["backend-developer", "agent", "--swarm"])
+
+        # Integration: cli_main passes distinct per-agent skills into launch_swarm.
+        captured = []
+
+        def _fake_launch(bus_id, workers, **kwargs):
+            captured.append((bus_id, workers, kwargs))
+            return LaunchResult("background", f"orch-{bus_id}", [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            lib = base / "lib"
+            bus_root = base / "bus"
+            (lib / "library" / "agents" / "engineering").mkdir(parents=True)
+            (lib / "library" / "agents" / "review").mkdir(parents=True)
+            (lib / "library" / "agents" / "engineering" / "backend-developer.md").write_text(
+                "---\nname: backend-developer\nversion: 0.1.0\ndescription: dev\npermission_tier: T4\nstatus: library\n---\n\nBuild.\n",
+                encoding="utf-8",
+            )
+            (lib / "library" / "agents" / "review" / "code-reviewer.md").write_text(
+                "---\nname: code-reviewer\nversion: 0.1.0\ndescription: rev\npermission_tier: T2\nstatus: library\n---\n\nReview.\n",
+                encoding="utf-8",
+            )
+            with mock.patch("orchestrator.cli.launch_swarm", side_effect=_fake_launch), mock.patch(
+                "orchestrator.cli._wait_for_workers", return_value=[]
+            ):
+                rc = cli_main([
+                    "--library", str(lib),
+                    "agent", "backend-developer", "--skill", "ponytail",
+                    "agent", "code-reviewer", "--skill", "ponytail-review",
+                    "--swarm", "--engine", "echo", "--prompt", "ship it",
+                    "--bus", "multi-test", "--bus-root", str(bus_root), "--no-tmux",
+                ])
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(captured), 1)
+            workers = {w["name"]: w for w in captured[0][1]}
+            self.assertEqual(set(workers), {"backend-developer", "code-reviewer"})
+            self.assertEqual(workers["backend-developer"]["skills"], ["ponytail"])
+            self.assertEqual(workers["code-reviewer"]["skills"], ["ponytail-review"])
+
     def test_aliases_known_subcommands_typo_and_swarm_wait_all(self) -> None:
         import io
         import threading

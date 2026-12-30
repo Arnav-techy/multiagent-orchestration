@@ -26,7 +26,13 @@ def _check_replaceable(plugin_dir: Path, force: bool) -> None:
     if not plugin_dir.exists():
         return
     manifest = plugin_dir / "plugin.json"
-    if not manifest.is_file() or json.loads(manifest.read_text(encoding="utf-8")).get("name") != PLUGIN_NAME:
+    if not manifest.is_file():
+        raise CompilerError(f"Refusing to touch {plugin_dir}: not an {PLUGIN_NAME} plugin")
+    try:
+        meta = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise CompilerError(f"Refusing to touch {plugin_dir}: unreadable plugin.json ({exc})") from exc
+    if not isinstance(meta, dict) or meta.get("name") != PLUGIN_NAME:
         raise CompilerError(f"Refusing to touch {plugin_dir}: not an {PLUGIN_NAME} plugin")
     if force:
         return

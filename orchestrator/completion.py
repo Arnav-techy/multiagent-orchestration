@@ -102,23 +102,28 @@ def _inside_prompt_value(words: list[str], prev: str) -> bool:
     """True when the cursor is writing the `--prompt` argument text (no suggestions should appear)."""
     if prev == "--prompt":
         return True
-    # Check if an earlier --prompt opened an unclosed quote.
     in_quote: str | None = None
     saw_prompt = False
     for tok in words:
+        if in_quote is not None:
+            if tok.endswith(in_quote) and not tok.endswith("\\" + in_quote):
+                in_quote = None
+                saw_prompt = False
+            continue
         if tok == "--prompt":
             saw_prompt = True
             continue
         if saw_prompt:
-            if in_quote is None and tok and tok[0] in ('"', "'"):
-                if len(tok) == 1 or not tok.endswith(tok[0]):
-                    return True
+            if tok and tok[0] in ('"', "'"):
+                if len(tok) == 1 or not (tok.endswith(tok[0]) and not tok.endswith("\\" + tok[0])):
+                    in_quote = tok[0]
+                    continue
                 saw_prompt = False
             elif tok.startswith("--"):
                 saw_prompt = False
             else:
                 return True
-    return False
+    return in_quote is not None
 
 
 def complete_tokens(
@@ -203,48 +208,6 @@ _agentmaxxing_complete() {
     COMPREPLY=( $(compgen -W "${suggestions}" -- "${cur}") )
 }
 complete -F _agentmaxxing_complete agentmaxxing
-
-# Inline fzf dropdown on Tab when typing `agentmaxxing ...` (inserts directly onto your command line!)
-if [[ $- == *i* ]] && command -v fzf >/dev/null 2>&1; then
-    _agentmaxxing_fzf_tab() {
-        local before="${READLINE_LINE:0:READLINE_POINT}"
-        if [[ "${before}" != "agentmaxxing "* ]]; then
-            # Not an agentmaxxing command — fall back to normal completion behavior.
-            local cur="${before##* }"
-            local prefix="${before%"${cur}"}"
-            local files
-            files="$(compgen -f -- "${cur}" | head -n 50)"
-            [[ -z "${files}" ]] && return 0
-            local pick
-            pick="$(printf '%s\n' "${files}" | fzf --height=35% --reverse --select-1 --exit-0 --query="${cur}")" || return 0
-            READLINE_LINE="${prefix}${pick}${READLINE_LINE:READLINE_POINT}"
-            READLINE_POINT=$(( ${#prefix} + ${#pick} ))
-            return 0
-        fi
-        local after="${READLINE_LINE:READLINE_POINT}"
-        local cur="" prev=""
-        if [[ "${before}" == *" " ]]; then
-            cur=""
-            local trimmed="${before% }"
-            prev="${trimmed##* }"
-        else
-            cur="${before##* }"
-            local rest="${before%"${cur}"}"
-            rest="${rest% }"
-            prev="${rest##* }"
-        fi
-        local suggestions
-        suggestions="$(agentmaxxing _complete "$prev" "$cur" "$before" 2>/dev/null)" || return 0
-        # Empty means inside --prompt (or no matches): do not interrupt typing.
-        [[ -z "${suggestions}" ]] && return 0
-        local pick
-        pick="$(printf '%s\n' "${suggestions}" | fzf --height=40% --reverse --select-1 --exit-0 --query="${cur}" --prompt="agentmaxxing> ")" || return 0
-        local head="${before%"${cur}"}"
-        READLINE_LINE="${head}${pick} ${after}"
-        READLINE_POINT=$(( ${#head} + ${#pick} + 1 ))
-    }
-    bind -x '"\t": _agentmaxxing_fzf_tab'
-fi
 """
     if shell == "zsh":
         return """# zsh completion for agentmaxxing (add to ~/.zshrc: eval "$(agentmaxxing completion zsh)")

@@ -117,13 +117,18 @@ def public_address(host: str, port: int) -> tuple[str, int]:
     raise PermissionError(f"{host} is not a public address")
 
 
+HEADER_TIMEOUT_SEC = 10.0
+
+
 def _serve_proxy(
     client: socket.socket,
     *,
     allowed_hosts: frozenset[str] | None = None,
     log_path: Path | None = None,
+    header_timeout: float | None = None,
 ) -> None:
     with client:
+        client.settimeout(HEADER_TIMEOUT_SEC if header_timeout is None else header_timeout)
         head = b""
         while b"\r\n\r\n" not in head:
             data = client.recv(65536)
@@ -148,6 +153,7 @@ def _serve_proxy(
             return
         with upstream:
             upstream.settimeout(None)
+            client.settimeout(None)
             if tunnel:
                 client.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
                 upstream.sendall(head.split(b"\r\n\r\n", 1)[1])
@@ -161,7 +167,9 @@ def _serve_proxy(
             _pump(client, upstream)
 
 
-def _accept(server: socket.socket, handle) -> None:
+def _accept(server: socket.socket, handle, *, max_concurrent: int = 64) -> None:
+    sem = threading.BoundedSemaphore(max_concurrent)
+
     def _safe(conn: socket.socket) -> None:
         try:
             handle(conn)
@@ -169,12 +177,16 @@ def _accept(server: socket.socket, handle) -> None:
             pass
         finally:
             conn.close()
+            sem.release()
 
     while True:
         try:
             conn, _ = server.accept()
         except OSError:
             return
+        if not sem.acquire(blocking=False):
+            conn.close()
+            continue
         threading.Thread(target=_safe, args=(conn,), daemon=True).start()
 
 

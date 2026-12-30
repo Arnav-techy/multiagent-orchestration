@@ -20,6 +20,31 @@ from orchestrator.schema import SchemaError
 MAX_IGNORED_BYTES = 50_000_000
 
 
+def atomic_write_text(path: Path, text: str, *, mode: int | None = None) -> None:
+    """Atomically write UTF-8 text via temp file + fsync + os.replace (and dir fsync)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if mode is not None:
+            os.chmod(tmp_name, mode)
+        os.replace(tmp_name, path)
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def state_root() -> Path:
     return Path.home() / ".orchestrator"
 

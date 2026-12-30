@@ -81,6 +81,13 @@ class AntigravityCLIAdapter:
                 ) as wrapped:
                     proc = run_limited(wrapped, timeout=req.timeout_sec)
             else:
+                import sys
+
+                prefix = "\r\033[K" if sys.stderr.isatty() else ""
+                sys.stderr.write(
+                    f"{prefix}WARNING: bubblewrap sandbox unavailable ({sandbox_problem()}); "
+                    "running read-only agy WITHOUT OS sandbox!\n"
+                )
                 proc = run_limited(self.build_command(req), timeout=req.timeout_sec, cwd=req.workspace or req.cwd)
         except SandboxError as exc:
             return _response(error=("sandbox_unavailable", str(exc)))
@@ -96,25 +103,39 @@ class AntigravityCLIAdapter:
         except json.JSONDecodeError:
             detail = proc.stderr.strip() or proc.stdout.strip() or f"agy exited {proc.returncode}"
             return _response(error=("invalid_output", detail[-2000:]))
+        if not isinstance(payload, dict):
+            return _response(error=("invalid_output", "Expected JSON object from agy"))
 
         content = str(payload.get("response") or "").strip()
-        denied = tuple(payload.get("denied_actions") or ())
+        raw_denied = payload.get("denied_actions")
+        denied = tuple(raw_denied) if isinstance(raw_denied, list) else ()
         error: tuple[str, str] | None = None
         if proc.returncode != 0 or payload.get("status") != "SUCCESS":
             error = ("cli_error", str(payload.get("error") or proc.stderr.strip() or f"agy exited {proc.returncode}"))
             if any(text in error[1].lower() for text in ("not signed in", "authentication failed")):
                 error = ("not_signed_in", f"agy: {error[1]}. Sign in once with: agentmaxxing auth antigravity")
         elif not content and denied:
-            names = ", ".join(sorted({str(d.get("action")) for d in denied}))
+            actions = sorted({str(d.get("action") if isinstance(d, dict) else d) for d in denied})
+            names = ", ".join(actions)
+            if "read_file" in actions:
+                hint = (
+                    "agy auto-denies read_file on protected paths (such as .git/*) in headless mode. "
+                    "Pass the diff explicitly or use `agentmaxxing review`, and avoid asking the agent to read .git/ files."
+                )
+            else:
+                hint = (
+                    "Run this agent inside Antigravity (/orch-squad), or add a narrow rule such as "
+                    "command(npm test) to permissions.allow in agy's settings.json."
+                )
             error = (
                 "permission_denied",
-                f"agy stopped because headless mode auto-denied: {names}. Run this agent inside Antigravity "
-                "(/orch-squad), or add a narrow rule such as command(npm test) to permissions.allow in agy's settings.json.",
+                f"agy stopped because headless mode auto-denied: {names}. {hint}",
             )
         elif not content:
             error = ("empty_response", "agy returned no text")
 
-        usage = payload.get("usage") or {}
+        raw_usage = payload.get("usage")
+        usage = raw_usage if isinstance(raw_usage, dict) else {}
         return _response(
             content,
             error=error,

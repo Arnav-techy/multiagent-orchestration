@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import fcntl
+from orchestrator.safety import atomic_write_text
 import json
 import os
 from pathlib import Path
@@ -174,7 +175,7 @@ def promote_entries(
                     )
 
             if promoted:
-                inbox.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+                atomic_write_text(inbox, "".join(json.dumps(r) + "\n" for r in rows))
                 shared.parent.mkdir(parents=True, exist_ok=True)
                 if not shared.is_file():
                     shared.write_text("# Shared Project Context (Curated)\n\n", encoding="utf-8")

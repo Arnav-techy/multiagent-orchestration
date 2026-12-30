@@ -146,6 +146,77 @@ class AntigravityAdapterTests(unittest.TestCase):
             )
             resp = AntigravityCLIAdapter(denied).invoke(_request(folder, PermissionTier.T4))
             self.assertEqual(resp.error_type, "permission_denied")
+            self.assertIn("permissions.allow", resp.error_message or "")
+
+            read_denied = _fake_agy(
+                folder, {"status": "SUCCESS", "response": "", "denied_actions": [{"action": "read_file"}]}
+            )
+            resp = AntigravityCLIAdapter(read_denied).invoke(_request(folder, PermissionTier.T2))
+            self.assertEqual(resp.error_type, "permission_denied")
+            self.assertIn(".git/*", resp.error_message or "")
+            self.assertNotIn("command(npm test)", resp.error_message or "")
+
+    def test_read_only_direct_context_attaches_sanitized_diff_and_git_note(self) -> None:
+        from unittest import mock
+        from orchestrator.cli import _attach_read_only_context, _invoke_direct
+        from runner.adapters.base import SeatResponse
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Non-git directory: still gets the .git/ warning, no diff section.
+            plain = Path(tmp) / "plain"
+            plain.mkdir()
+            sys_p, usr_p = _attach_read_only_context(plain, "SYS", "check")
+            self.assertIn(".git/", sys_p)
+            self.assertEqual(usr_p, "check")
+
+            # Prompt already containing a diff: don't append a duplicate diff.
+            repo = _repo(Path(tmp) / "r")
+            (repo / "a.py").write_text("a = 2\n", encoding="utf-8")
+            (repo / ".env").write_text("TOP_SECRET=do_not_leak\n", encoding="utf-8")
+            (repo / ".orchignore").write_text(".env\n", encoding="utf-8")
+            _, usr_dup = _attach_read_only_context(repo, "SYS", "diff --git a/x b/x\n+1\n")
+            self.assertNotIn("Current Working-Tree Diff", usr_dup)
+
+            # Integration through _invoke_direct: sanitized diff + .git/ note reach adapter; stdout stays ANSI-free.
+            from contextlib import redirect_stderr, redirect_stdout
+            import io
+            seen = []
+
+            class SpyAdapter:
+                def invoke(self, req):
+                    seen.append(req)
+                    return SeatResponse(req.seat_name, req.engine, "ok \x1b[2J clean")
+
+            out_buf = io.StringIO()
+            with mock.patch("orchestrator.cli.AntigravityCLIAdapter", return_value=SpyAdapter()), redirect_stdout(out_buf):
+                rc = _invoke_direct(
+                    seat_name="code-reviewer",
+                    engine="antigravity",
+                    tier=PermissionTier.T2,
+                    system_prompt="SYS",
+                    user_prompt="check fixes",
+                    repo_root=repo,
+                    exec_cmd=None,
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(seen), 1)
+            self.assertIn(".git/", seen[0].system_prompt)
+            self.assertIn("a = 2", seen[0].user_prompt)
+            self.assertNotIn("TOP_SECRET", seen[0].user_prompt)
+            self.assertNotIn("\x1b", out_buf.getvalue())
+            self.assertIn("ok", out_buf.getvalue())
+
+            # #10: oversized single file produces no empty diff fence; diff errors warn on stderr.
+            (repo / ".orchignore").unlink()
+            (repo / "a.py").write_text("x = '" + ("a" * 70000) + "'\n", encoding="utf-8")
+            _, usr_big = _attach_read_only_context(repo, "SYS", "check")
+            self.assertNotIn("```diff", usr_big)
+            self.assertIn("Omitted Diff Files", usr_big)
+
+            err_buf = io.StringIO()
+            with mock.patch("runner.room_runner.compute_repo_diff", side_effect=RuntimeError("boom")), redirect_stderr(err_buf):
+                _attach_read_only_context(repo, "SYS", "check")
+            self.assertIn("WARNING: could not attach working-tree diff", err_buf.getvalue())
 
     def test_writer_fails_closed_with_sandbox_unavailable_and_unsafe_warns(self) -> None:
         import io

@@ -81,24 +81,28 @@ def compute_repo_diff(
 
     T2 reviewers receive the sanitized diff without ever needing shell access.
     """
-    cmd = ["git", "-C", str(repo_root), "diff"]
-    if base_ref:
-        cmd.append(base_ref)
-    else:
-        cmd.append("HEAD")
+    if base_ref and base_ref.startswith("-"):
+        raise SchemaError(f"Invalid base_ref '{base_ref}': must not start with '-'")
+    safe_git = [
+        "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+        "-c", "core.quotepath=false", "-C", str(repo_root),
+    ]
+    cmd = [*safe_git, "diff", "--no-ext-diff", "--no-textconv", "--end-of-options", base_ref or "HEAD"]
     proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", check=False)
+    if proc.returncode != 0 and base_ref:
+        raise SchemaError(f"Invalid base_ref '{base_ref}': {proc.stderr.strip() or f'git diff exited {proc.returncode}'}")
     diff_text = proc.stdout if proc.returncode == 0 else ""
     if proc.returncode != 0 and not base_ref:
         # Before first commit (no HEAD yet): collect both staged and unstaged changes.
         cached = subprocess.run(
-            ["git", "-C", str(repo_root), "diff", "--cached"],
+            [*safe_git, "diff", "--no-ext-diff", "--no-textconv", "--cached"],
             capture_output=True,
             encoding="utf-8",
             errors="replace",
             check=False,
         )
         unstaged = subprocess.run(
-            ["git", "-C", str(repo_root), "diff"],
+            [*safe_git, "diff", "--no-ext-diff", "--no-textconv"],
             capture_output=True,
             encoding="utf-8",
             errors="replace",
@@ -110,7 +114,7 @@ def compute_repo_diff(
 
     # `git diff` omits new files, which are often most of the change.
     untracked = subprocess.run(
-        ["git", "-C", str(repo_root), "ls-files", "-z", "--others", "--exclude-standard", "--", ".", ":!.orchestrator"],
+        [*safe_git, "ls-files", "-z", "--others", "--exclude-standard", "--", ".", ":!.orchestrator"],
         capture_output=True,
         encoding="utf-8",
         errors="replace",
@@ -120,7 +124,7 @@ def compute_repo_diff(
     kept, blocked_tracked = filter_unified_diff(diff_text, ignore_patterns)
     for rel in allowed:
         kept += subprocess.run(
-            ["git", "-C", str(repo_root), "diff", "--no-index", "--", "/dev/null", rel],
+            [*safe_git, "diff", "--no-ext-diff", "--no-textconv", "--no-index", "--", "/dev/null", rel],
             capture_output=True,
             encoding="utf-8",
             errors="replace",
@@ -418,7 +422,7 @@ def run_review(
         f"## Git Diff\n```diff\n{diff_body}\n```{omitted_section}{test_section}"
     )
 
-    per_seat_budget = round(max_cost_usd / max(1, len(ro_seats) + 1), 2)
+    per_seat_budget = max(0.01, round(max_cost_usd / max(1, len(ro_seats) + 1), 2))
 
     def _run_seat(seat: RoomSeat) -> SeatResponse:
         adapter = active_adapters.get(seat.engine)
@@ -503,7 +507,7 @@ def run_review(
     report_path = board.room_dir / "review-report.md"
     lines = [
         f"# Review Report (`{room_id}`)\n",
-        f"- **Profile:** `{profile_name}`",
+        f"- **Profile:** `{profile_name or 'ad-hoc'}`",
         f"- **Blocked by `.orchignore`:** {blocked_files or 'none'}",
     ]
     if omitted_files:

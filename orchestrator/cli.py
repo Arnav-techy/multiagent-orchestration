@@ -161,6 +161,35 @@ def _build_shorthand_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _attach_read_only_context(repo_root: Path, system_prompt: str, user_prompt: str) -> tuple[str, str]:
+    """Give read-only direct turns the sanitized working-tree diff and warn against reading `.git/`."""
+    note = (
+        "\n\n## Headless Read-Only Note\n"
+        "You are running read-only without shell access. Do NOT call `read_file` on `.git/` paths "
+        "(headless `agy` auto-denies them and aborts the turn)."
+    )
+    sys_out = system_prompt if ".git/" in system_prompt and "auto-denies" in system_prompt else system_prompt + note
+    if "diff --git " in user_prompt or not (repo_root / ".git").exists():
+        return sys_out, user_prompt
+    try:
+        from runner.egress import load_orchignore
+        from runner.room_runner import _cap_diff_by_bytes, compute_repo_diff
+
+        diff_text, _blocked = compute_repo_diff(repo_root, ignore_patterns=load_orchignore(repo_root))
+    except Exception as exc:
+        print(f"WARNING: could not attach working-tree diff: {exc}", file=sys.stderr)
+        return sys_out, user_prompt
+    if not diff_text.strip():
+        return sys_out, user_prompt
+    kept, omitted = _cap_diff_by_bytes(diff_text)
+    extra = ""
+    if kept.strip():
+        extra += f"\n\n## Current Working-Tree Diff (sanitized)\n\n```diff\n{kept.rstrip()}\n```"
+    if omitted:
+        extra += "\n\n## Omitted Diff Files (size cap)\n" + "\n".join(f"- {p}" for p in omitted)
+    return sys_out, user_prompt + extra
+
+
 def _invoke_direct(
     *,
     seat_name: str,
@@ -228,6 +257,9 @@ def _invoke_direct(
             return 1
         print(f"checkpoint {cp_id} (restore with: agentmaxxing undo {cp_id})")
 
+    if tier in (PermissionTier.T1, PermissionTier.T2):
+        system_prompt, user_prompt = _attach_read_only_context(repo_root.resolve(), system_prompt, user_prompt)
+
     req = SeatRequest(
         seat_name=seat_name,
         engine=engine,
@@ -237,37 +269,78 @@ def _invoke_direct(
         cwd=repo_root.resolve(),
         timeout_sec=timeout_sec,
     )
-    if engine == "antigravity":
-        resp = AntigravityCLIAdapter().invoke(req)
-    elif engine == "claude":
-        resp = ClaudeCLIAdapter().invoke(req)
-    elif engine == "codex":
-        resp = CodexCLIAdapter().invoke(req)
-    else:
-        raise SchemaError(f"Unsupported engine '{engine}'")
+    from orchestrator.format_out import print_agent_output, thinking_spinner
+
+    with thinking_spinner(f"Running {seat_name} ({engine})"):
+        if engine == "antigravity":
+            resp = AntigravityCLIAdapter().invoke(req)
+        elif engine == "claude":
+            resp = ClaudeCLIAdapter().invoke(req)
+        elif engine == "codex":
+            resp = CodexCLIAdapter().invoke(req)
+        else:
+            raise SchemaError(f"Unsupported engine '{engine}'")
 
     if resp.is_error:
         print(f"Error ({resp.error_type}): {resp.error_message}", file=sys.stderr)
         return 1
-    print(resp.content)
+    print_agent_output(resp.content, header=f"{seat_name} · {engine}")
     return 0
 
 
-def _wait_for_peer(bus: TerminalBus, peer_name: str, timeout_sec: float = 5.0) -> bool:
-    """Poll the bus registry briefly so an initial --prompt is not dropped before the worker registers."""
-    deadline = time.monotonic() + timeout_sec
-    while time.monotonic() < deadline:
-        reg = bus.get_registry()
-        entry = reg.get(peer_name)
-        if entry is not None and entry.status in ("idle", "busy"):
-            return True
-        time.sleep(0.1)
-    return False
+def _split_multi_agent_argv(rest_argv: list[str]) -> tuple[list[str], list[tuple[str, list[str], str | None, str | None]]]:
+    """Extract repeated `agent <name> [--skill ...] [--engine ...] [--tier ...]` segments from shorthand argv."""
+    value_flags = {"--prompt", "--engine", "--skill", "--tier", "--bus", "--exec", "--repo", "--bus-root"}
+    primary: list[str] = []
+    extras: list[tuple[str, list[str], str | None, str | None]] = []
+    i = 0
+    while i < len(rest_argv):
+        tok = rest_argv[i]
+        if tok in value_flags and i + 1 < len(rest_argv):
+            primary.extend([tok, rest_argv[i + 1]])
+            i += 2
+            continue
+        if tok == "agent" and primary:
+            if i + 1 >= len(rest_argv) or rest_argv[i + 1].startswith("-"):
+                raise SchemaError("Expected an agent name after 'agent'")
+            name = rest_argv[i + 1]
+            i += 2
+            m_skills: list[str] = []
+            m_engine: str | None = None
+            m_tier: str | None = None
+            while i < len(rest_argv):
+                sub = rest_argv[i]
+                if sub == "--skill" and i + 1 < len(rest_argv):
+                    m_skills.append(rest_argv[i + 1])
+                    i += 2
+                elif sub.startswith("--skill="):
+                    m_skills.append(sub.split("=", 1)[1])
+                    i += 1
+                elif sub == "--engine" and i + 1 < len(rest_argv):
+                    m_engine = rest_argv[i + 1]
+                    i += 2
+                elif sub.startswith("--engine="):
+                    m_engine = sub.split("=", 1)[1]
+                    i += 1
+                elif sub == "--tier" and i + 1 < len(rest_argv):
+                    m_tier = rest_argv[i + 1]
+                    i += 2
+                elif sub.startswith("--tier="):
+                    m_tier = sub.split("=", 1)[1]
+                    i += 1
+                else:
+                    break
+            extras.append((name, m_skills, m_engine, m_tier))
+            continue
+        primary.append(tok)
+        i += 1
+    return primary, extras
 
 
 def _handle_shorthand(library_root: Path, rest_argv: list[str]) -> int:
-    """Dispatch `agentmaxxing <agent-or-skill> [--swarm ...] [--prompt \"...\"]`."""
-    args = _build_shorthand_parser().parse_args(rest_argv)
+    """Dispatch `agentmaxxing <agent-or-skill> [agent <other> ...] [--swarm ...] [--prompt \"...\"]`."""
+    primary_argv, extra_agents = _split_multi_agent_argv(rest_argv)
+    args = _build_shorthand_parser().parse_args(primary_argv)
     cat = discover_library(library_root, include_examples=False)
     if cat.errors:
         raise SchemaError("Library errors:\n" + "\n".join(cat.errors))
@@ -301,7 +374,7 @@ def _handle_shorthand(library_root: Path, rest_argv: list[str]) -> int:
         )
 
     # Case 1: Skill target without --swarm or --prompt -> show info & usage
-    if skill_spec is not None and args.swarm is None and not args.prompt:
+    if skill_spec is not None and args.swarm is None and not extra_agents and not args.prompt:
         print(f"Skill: {skill_spec.name} ({skill_spec.category})")
         print(f"  {skill_spec.description}")
         print(f"  Run once:  agentmaxxing {skill_spec.name} --prompt \"<your task>\"")
@@ -314,32 +387,41 @@ def _handle_shorthand(library_root: Path, rest_argv: list[str]) -> int:
         else (agent_spec.permission_tier if agent_spec is not None else PermissionTier.T2)
     )
 
-    # Case 2: --swarm mode (for agent or skill)
-    if args.swarm is not None:
-        raw_members: list[str]
+    # Case 2: --swarm mode (or multiple repeated `agent <name>` entries)
+    if args.swarm is not None or extra_agents:
         shared_skills = list(args.skills)
+        member_specs: list[tuple[str, list[str], str | None, str | None]]
         if skill_spec is not None:
             shared_skills.append(skill_spec.name)
             if args.swarm:
-                raw_members = list(args.swarm)
+                member_specs = [(m, shared_skills, None, None) for m in args.swarm]
+            elif extra_agents:
+                member_specs = [(n, [*shared_skills, *sk], en, tr) for n, sk, en, tr in extra_agents]
             else:
                 defaults = [n for n in ("code-reviewer", "backend-developer") if n in cat.agents]
-                raw_members = defaults or [target_name]
+                member_specs = [(m, shared_skills, None, None) for m in (defaults or [target_name])]
+        elif extra_agents:
+            member_specs = [
+                (raw_target, list(args.skills), None, args.tier),
+                *extra_agents,
+                *((m, shared_skills, None, None) for m in (args.swarm or [])),
+            ]
         else:
-            raw_members = [raw_target, *args.swarm]
+            raw_members = [raw_target, *(args.swarm or [])]
             if not args.swarm and agent_spec is not None:
                 companion = "backend-developer" if resolved_agent == "code-reviewer" else "code-reviewer"
                 if companion in cat.agents and companion != resolved_agent:
                     raw_members.append(companion)
+            member_specs = [(m, shared_skills, None, None) for m in raw_members]
 
         workers: list[dict] = []
         seen_names: set[str] = set()
-        for raw in raw_members:
+        for raw, m_skills, m_eng_override, m_tier_override in member_specs:
             if ":" in raw:
                 m_name, m_eng = raw.split(":", 1)
                 m_name, m_eng = m_name.strip(), m_eng.strip()
             else:
-                m_name, m_eng = raw.strip(), engine
+                m_name, m_eng = raw.strip(), (m_eng_override or engine)
             m_resolved = _resolve_agent_alias(m_name, cat.agents)
             m_spec = cat.agents.get(m_resolved)
             if m_spec is None and m_eng not in ("echo", "cmd"):
@@ -349,12 +431,17 @@ def _handle_shorthand(library_root: Path, rest_argv: list[str]) -> int:
             if peer_name in seen_names:
                 continue
             seen_names.add(peer_name)
+            tier_val = (
+                PermissionTier(m_tier_override).value
+                if m_tier_override
+                else (PermissionTier(args.tier).value if args.tier else (m_spec.permission_tier.value if m_spec else "T2"))
+            )
             workers.append({
                 "name": peer_name,
                 "engine": m_eng,
                 "agent": m_resolved if m_spec is not None else None,
-                "skills": shared_skills,
-                "tier": (PermissionTier(args.tier).value if args.tier else (m_spec.permission_tier.value if m_spec else "T2")),
+                "skills": list(m_skills),
+                "tier": tier_val,
                 "repo": str(args.repo.resolve()),
                 "library": str(library_root.resolve()),
                 "exec": args.exec_cmd,
@@ -618,12 +705,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--record-baseline", action="store_true")
     p_doc.add_argument("--json", action="store_true")
 
-    # completion & internal _complete
+    # completion
     p_comp = sub.add_parser("completion", help="Print shell tab-completion script (bash, zsh, fish).")
     p_comp.add_argument("shell", choices=["bash", "zsh", "fish"])
-    p_cint = sub.add_parser("_complete", help=argparse.SUPPRESS)
-    p_cint.add_argument("prev", nargs="?", default="")
-    p_cint.add_argument("cur", nargs="?", default="")
 
     # trust (user-side canonical-path trust store)
     p_trust = sub.add_parser("trust", help="Manage explicit repo trust levels (~/.orchestrator/trust.json).")
@@ -1003,21 +1087,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(render_completion_script(args.shell), end="")
             return 0
 
-        if args.command == "_complete":
-            from orchestrator.completion import complete_tokens
-
-            items = complete_tokens(
-                library_root,
-                args.prev,
-                args.cur,
-                commands=tuple(sorted(c for c in KNOWN_SUBCOMMANDS if not c.startswith("_"))),
-                aliases=AGENT_ALIASES,
-                line=args.line if hasattr(args, "line") else "",
-            )
-            if items:
-                print("\n".join(items))
-            return 0
-
         if args.command == "trust":
             from orchestrator.trust import get_trust, list_trusted, set_trust
 
@@ -1255,16 +1324,41 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 0
 
             if args.term_cmd == "watch":
+                from orchestrator.format_out import _use_color, format_event_line, print_agent_output
+
                 cursor = args.since
-                print(f"Watching bus '{args.bus_id}' ({bus.bus_dir}) — Ctrl+C to exit")
+                print(
+                    format_event_line(
+                        "◆",
+                        f"Watching bus '{args.bus_id}'",
+                        f"{bus.bus_dir}  ·  Ctrl+C to exit",
+                        tone="cyan",
+                        plain_fallback=f"Watching bus '{args.bus_id}' ({bus.bus_dir}) — Ctrl+C to exit",
+                    ),
+                    flush=True,
+                )
                 try:
                     while True:
                         msgs = bus.read_messages(since_seq=cursor)
                         for m in msgs:
                             cursor = m.seq
-                            to_part = f" -> {' '.join('@' + x for x in m.mentions)}" if m.mentions else ""
+                            to_part = f" -> {' '.join('@' + sanitize_terminal_text(x) for x in m.mentions)}" if m.mentions else ""
                             done_part = " [DONE]" if m.is_done else ""
-                            print(f"#{m.seq} [{m.channel}] {m.sender} ({m.engine}) [{m.msg_type}]{done_part}{to_part}: {m.body}", flush=True)
+                            if _use_color(sys.stdout):
+                                header = (
+                                    f"#{m.seq}  {sanitize_terminal_text(m.sender)} "
+                                    f"({sanitize_terminal_text(m.engine)}) "
+                                    f"[{sanitize_terminal_text(m.msg_type)}]{done_part}{to_part}"
+                                )
+                                print_agent_output(m.body, header=header)
+                            else:
+                                print(
+                                    f"#{m.seq} [{sanitize_terminal_text(m.channel)}] "
+                                    f"{sanitize_terminal_text(m.sender)} ({sanitize_terminal_text(m.engine)}) "
+                                    f"[{sanitize_terminal_text(m.msg_type)}]{done_part}{to_part}: "
+                                    f"{sanitize_terminal_text(m.body)}",
+                                    flush=True,
+                                )
                         time.sleep(0.25)
                 except KeyboardInterrupt:
                     return 0
@@ -1283,9 +1377,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                         f"cost=${st.total_cost_usd:.4f}/${st.max_cost_usd:.2f}"
                     )
                     if st.pause_reason:
-                        print(f"  reason: {st.pause_reason}")
+                        print(f"  reason: {sanitize_terminal_text(st.pause_reason)}")
                     for peer in reg.values():
-                        print(f"  - {peer.name:16s} [{peer.status:7s}] pid={peer.pid} engine={peer.engine} cursor={peer.cursor} agent={peer.agent or '-'}")
+                        print(
+                            f"  - {sanitize_terminal_text(peer.name):16s} [{peer.status:7s}] "
+                            f"pid={peer.pid} engine={sanitize_terminal_text(peer.engine)} "
+                            f"cursor={peer.cursor} agent={sanitize_terminal_text(peer.agent or '-')}"
+                        )
                 return 0
 
             if args.term_cmd == "stop":
@@ -1299,14 +1397,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 0
 
             if args.term_cmd == "launch":
-                raw_spec = yaml.safe_load(args.spec.read_text(encoding="utf-8"))
+                try:
+                    raw_spec = yaml.safe_load(args.spec.read_text(encoding="utf-8"))
+                except (OSError, yaml.YAMLError) as exc:
+                    raise SchemaError(f"Failed to read launch spec '{args.spec}': {exc}") from exc
                 workers = raw_spec.get("workers", []) if isinstance(raw_spec, dict) else raw_spec
+                if not isinstance(workers, list):
+                    raise SchemaError(f"Launch spec '{args.spec}' must contain a list of workers")
                 if isinstance(raw_spec, dict) and raw_spec.get("guardrails"):
                     gr = raw_spec["guardrails"]
+                    if not isinstance(gr, dict):
+                        raise SchemaError(f"Launch spec '{args.spec}': 'guardrails' must be a mapping")
                     bus.init_state(
                         max_messages=int(gr.get("max_messages", 30)),
                         max_ping_pong=int(gr.get("max_ping_pong", 6)),
                         max_cost_usd=float(gr.get("max_cost_usd", 5.0)),
+                        max_tokens=int(gr.get("max_tokens", 150_000)),
+                        token_alert_threshold=int(gr.get("token_alert_threshold", 100_000)),
                     )
                 _open_bus(bus)
                 res = launch_swarm(
@@ -1374,6 +1481,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "agent": a_name if spec is not None else None,
                         "tier": spec.permission_tier.value if spec is not None else "T2",
                         "repo": str(args.repo.resolve()),
+                        "library": str(library_root.resolve()),
                     }
                 )
             bus = TerminalBus(args.bus, bus_root=args.bus_root)

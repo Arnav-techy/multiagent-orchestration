@@ -191,13 +191,21 @@ def _parse_single_path(raw: str, *, strip_ab: bool = False, allow_timestamp: boo
 def is_path_ignored(rel_path: str, patterns: Sequence[str]) -> bool:
     """Return True if `rel_path` matches any `.orchignore` pattern."""
     norm = rel_path.removeprefix("./")
+    parts = Path(norm).parts
     basename = Path(norm).name
     for pat in patterns:
-        clean_pat = pat.removeprefix("./").removeprefix("**/").removesuffix("/**").strip("/")
+        raw_pat = pat.removeprefix("./").removesuffix("/**").strip("/")
+        is_recursive = raw_pat.startswith("**/")
+        clean_pat = raw_pat.removeprefix("**/")
         if fnmatch(norm, clean_pat) or fnmatch(basename, clean_pat):
             return True
+        if is_recursive and any(
+            fnmatch("/".join(parts[i:]), clean_pat) or fnmatch("/".join(parts[i:]), clean_pat + "/*")
+            for i in range(len(parts))
+        ):
+            return True
         # A pattern naming a directory blocks everything below it, at any depth.
-        if norm.startswith(clean_pat + "/") or any(fnmatch(part, clean_pat) for part in Path(norm).parts[:-1]):
+        if norm.startswith(clean_pat + "/") or any(fnmatch(part, clean_pat) for part in parts[:-1]):
             return True
     return False
 

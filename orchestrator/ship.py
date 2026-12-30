@@ -15,12 +15,11 @@ import secrets
 import shlex
 import shutil
 import subprocess
-import tempfile
 import tomllib
 from typing import Callable, Sequence
 
 from orchestrator.discovery import discover_library
-from orchestrator.safety import Shadow, apply_changes, create_checkpoint, inside, state_root
+from orchestrator.safety import Shadow, apply_changes, atomic_write_text, create_checkpoint, inside, state_root
 from orchestrator.schema import PermissionTier, SchemaError
 from runner.sandbox import _make_removable, is_secret_file, run_limited, sandbox_problem, sandboxed
 
@@ -310,7 +309,10 @@ def held_back(shadow: Shadow, base: str, final: str, base_dir: Path, work: Path,
                 reasons.append(f"changes lines in an existing test: {rel}")
         if Path(rel).name == "package.json":
             new = _scripts(path)
-            if status == "M" and _scripts(base_dir / rel) != new or status == "A" and INSTALL_SCRIPTS & set(new or {}):
+            if (
+                status == "M" and _scripts(base_dir / rel) != new
+                or status == "A" and (not tested or bool(INSTALL_SCRIPTS & set(new or {})))
+            ):
                 reasons.append(f"changes the scripts, packages or test settings in {rel}")
         if _matches(rel, CHECK_CONFIG) and (status == "M" or tested):
             reasons.append(f"changes how checks run: {rel}")
@@ -321,23 +323,37 @@ def held_back(shadow: Shadow, base: str, final: str, base_dir: Path, work: Path,
     return reasons
 
 
-IMPORT_LINE = re.compile(r"\s*(from\s+\S+\s+import\b.*|import\b.*|use\s+[\w:]+.*;|(const|let|var)\b[^=]*=\s*require\([^()]*\);?|)\s*")
+IMPORT_LINE = re.compile(
+    r"\s*(from\s+\S+\s+import\s+[^;]+|import\s+[^;]+|use\s+[\w:{}*,\s]+;|(const|let|var)\b[^=;\n]*=\s*require\([^()]*\);?|)\s*"
+)
+
+
+SAFE_ADDED_TEST_LINE = re.compile(
+    r"\s*(from\s+\S+\s+import\s+[^;]+|import\s+[^;]+|use\s+[\w:{}*,\s]+;|(const|let|var)\b[^=;\n]*=\s*require\([^()]*\);?|#.*|//.*|)\s*"
+)
 
 
 def _only_imports_changed(diff: str) -> bool:
-    """New tests often need one more import. The original file is still run on its own against the new code."""
+    """New tests often need one more import. Check BOTH removed and added lines so tests cannot be shadowed."""
     body = diff.partition("\n@@")[2]
     removed = [line[1:] for line in body.splitlines() if line.startswith("-")]
-    return bool(body) and all(IMPORT_LINE.fullmatch(line) for line in removed)
+    added = [line[1:] for line in body.splitlines() if line.startswith("+")]
+    return (
+        bool(body)
+        and all(IMPORT_LINE.fullmatch(line) for line in removed)
+        and all(SAFE_ADDED_TEST_LINE.fullmatch(line) for line in added)
+    )
 
 
 def _changes_packages(base_dir: Path, new_dir: Path, changes: Sequence[tuple[str, str]]) -> bool:
     """True when the change needs other packages than the real repo has."""
+    extra_keys = {"overrides settings", "resolutions settings", "pnpm settings", "workspaces settings"}
+
     def needs(root: Path, rel: str) -> object:
         if Path(rel).name == "pyproject.toml":
             settings = _python_settings(root / rel)
             return settings[1:] if isinstance(settings, list) else settings
-        return {k: v for k, v in (_scripts(root / rel) or {}).items() if k.lower().endswith("dependencies settings") or k == "overrides settings"}
+        return {k: v for k, v in (_scripts(root / rel) or {}).items() if k.lower().endswith("dependencies settings") or k in extra_keys}
 
     return any(_matches(rel, PACKAGE_FILES) or Path(rel).name in ("package.json", "pyproject.toml") and needs(base_dir, rel) != needs(new_dir, rel)
                for _, rel in changes)
@@ -360,7 +376,8 @@ def _scripts(path: Path) -> object:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         return {**(data.get("scripts") or {}), **{f"{k} settings": data[k] for k in (
-            "jest", "mocha", "vitest", "ava", "dependencies", "devDependencies", "optionalDependencies", "overrides", "workspaces") if k in data}}
+            "jest", "mocha", "vitest", "ava", "dependencies", "devDependencies", "optionalDependencies",
+            "peerDependencies", "bundledDependencies", "overrides", "resolutions", "pnpm", "workspaces") if k in data}}
     except (OSError, ValueError, AttributeError):
         return None
 
@@ -462,7 +479,11 @@ def ship(
         except (SchemaError, KeyboardInterrupt):
             state = run_dir / "run.json"
             log("\nSTOPPED: your repo is untouched.")
-            if state.is_file() and json.loads(state.read_text()).get("stage"):
+            try:
+                has_stage = state.is_file() and bool(json.loads(state.read_text()).get("stage"))
+            except (OSError, ValueError, AttributeError):
+                has_stage = False
+            if has_stage:
                 log(f"The work so far is kept. Continue with:  agentmaxxing ship --resume {run_id}")
             raise
 
@@ -471,7 +492,12 @@ def _load_run(repo: Path, run_id: str) -> dict:
     path = state_root() / "ship" / run_id / "run.json"
     if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}", run_id) or not path.is_file():
         raise SchemaError(f"Unknown run '{run_id}'")
-    data = json.loads(path.read_text())
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise SchemaError(f"Run {run_id} state is unreadable: {exc}") from exc
+    if not isinstance(data, dict) or "repo" not in data:
+        raise SchemaError(f"Run {run_id} state is invalid")
     if Path(data["repo"]) != repo.resolve():
         raise SchemaError(f"Run {run_id} belongs to {data['repo']}")
     return data
@@ -487,25 +513,7 @@ def _run(
 
     def save(**more: object) -> None:
         state.update(more)
-        target = run_dir / "run.json"
-        fd, tmp_name = tempfile.mkstemp(prefix=".run-", suffix=".tmp", dir=run_dir)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(state, fh)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp_name, target)
-            dir_fd = os.open(run_dir, os.O_RDONLY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
-        except Exception:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
+        atomic_write_text(run_dir / "run.json", json.dumps(state))
 
     left_out = [] if saved else _copy_repo(repo, base_dir)
     if left_out:
@@ -724,14 +732,20 @@ def _apply(repo: Path, run_dir: Path, outcome: Outcome) -> None:
 def apply_run(repo: Path, run_id: str) -> Outcome:
     """Apply a held-back run after a human has looked at it."""
     run_dir = state_root() / "ship" / run_id
-    data = _load_run(repo, run_id)
-    if not (run_dir / "result").is_dir() and "final" in data:
-        raise SchemaError(f"Run {run_id} was already applied")
-    if "final" not in data:
-        raise SchemaError(f"Run {run_id} did not finish")
-    outcome = Outcome(run_id, False, [tuple(c) for c in data["changes"]])
-    _apply(repo.resolve(), run_dir, outcome)
-    return outcome
+    _load_run(repo, run_id)  # validate run_id/repo before opening lock
+    with (run_dir / "lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SchemaError(f"Run {run_id} is currently locked by another operation") from None
+        data = _load_run(repo, run_id)  # reload under lock to avoid stale state
+        if not (run_dir / "result").is_dir() and "final" in data:
+            raise SchemaError(f"Run {run_id} was already applied")
+        if "final" not in data:
+            raise SchemaError(f"Run {run_id} did not finish")
+        outcome = Outcome(run_id, False, [tuple(c) for c in data["changes"]])
+        _apply(repo.resolve(), run_dir, outcome)
+        return outcome
 
 
 def _finish(run_dir: Path, outcome: Outcome, log: Callable[[str], None]) -> Outcome:

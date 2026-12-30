@@ -6,12 +6,14 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
 import sys
 from typing import Any, Sequence
 
+from orchestrator.safety import atomic_write_text
 from orchestrator.schema import SchemaError
 
 
@@ -140,7 +142,7 @@ class TerminalBus:
         self.registry_path = self.bus_dir / "registry.json"
         self.state_path = self.bus_dir / "state.json"
         self.lock_path = self.bus_dir / ".bus.lock"
-        self.bus_dir.mkdir(parents=True, exist_ok=True)
+        self.bus_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def _with_lock(self, fn):
         with self.lock_path.open("a+", encoding="utf-8") as lf:
@@ -183,7 +185,7 @@ class TerminalBus:
         return BusState(**json.loads(self.state_path.read_text(encoding="utf-8")))
 
     def _save_state_unlocked(self, state: BusState) -> None:
-        self.state_path.write_text(json.dumps(asdict(state), indent=2) + "\n", encoding="utf-8")
+        atomic_write_text(self.state_path, json.dumps(asdict(state), indent=2) + "\n")
 
     def _load_registry_unlocked(self) -> dict[str, PeerEntry]:
         if not self.registry_path.is_file():
@@ -193,7 +195,7 @@ class TerminalBus:
 
     def _save_registry_unlocked(self, reg: dict[str, PeerEntry]) -> None:
         payload = {name: asdict(entry) for name, entry in reg.items()}
-        self.registry_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        atomic_write_text(self.registry_path, json.dumps(payload, indent=2) + "\n")
 
     def _read_messages_unlocked(self, since_seq: int = 0) -> list[BusMessage]:
         if not self.messages_path.is_file():
@@ -223,7 +225,7 @@ class TerminalBus:
                 f"## #{m.seq} [{m.channel}] `{m.sender}` ({m.engine}) [{m.msg_type}]{tag}{to_str}\n"
                 f"*{m.timestamp}*\n\n{m.body.strip()}\n"
             )
-        self.board_md_path.write_text("\n---\n\n".join(lines) + "\n", encoding="utf-8")
+        atomic_write_text(self.board_md_path, "\n---\n\n".join(lines) + "\n")
 
     def get_state(self) -> BusState:
         return self._with_lock(self._load_state_unlocked)
@@ -338,6 +340,10 @@ class TerminalBus:
                     f"Bus '{self.bus_id}' is {state.status} ({state.pause_reason or 'manual stop'}); refusing agent post"
                 )
 
+            cost_val = float(cost_usd or 0.0)
+            if not math.isfinite(cost_val) or cost_val < 0.0:
+                raise SchemaError(f"Invalid cost_usd {cost_usd!r}: must be a finite non-negative number")
+
             all_msgs = self._read_messages_unlocked()
             next_seq = (all_msgs[-1].seq + 1) if all_msgs else 1
             parsed_mentions = list(dict.fromkeys([*(mentions or ()), *extract_mentions(body)]))
@@ -353,7 +359,7 @@ class TerminalBus:
                 body=body.strip(),
                 mentions=tuple(parsed_mentions),
                 reply_to=reply_to,
-                cost_usd=float(cost_usd or 0.0),
+                cost_usd=cost_val,
                 tokens=max(0, int(tokens or 0)),
                 is_done=is_done or ("[done]" in body.lower()),
             )

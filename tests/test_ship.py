@@ -323,6 +323,50 @@ ship(Path({str(self.repo)!r}), "add sub()", library_root=LIB,
         self.assertIn("math_helpers.py", " ".join(out.reasons))
         self.assertNotIn(fake_aws, " ".join(out.reasons))
 
+    def test_shadowing_test_method_and_fake_new_package_json_are_held_back(self) -> None:
+        # #1: appending a shadowing test method without removing any line must be held back.
+        shadow_script = "printf '\\n    def test_add(self):\\n        pass\\n' >> tests/test_calc.py"
+        out = self.ship({"senior-developer": shadow_script})
+        self.assert_untouched(out, "changes lines in an existing test")
+
+        # #1 & #2: semicolons on import/use lines and ++/-- lines inside hunks must be rejected.
+        from orchestrator.ship import _only_imports_changed
+        self.assertTrue(_only_imports_changed("diff --git a/t.py b/t.py\n@@ -1 +1,2 @@\n import os\n+from math import sqrt\n"))
+        self.assertTrue(_only_imports_changed("diff --git a/t.py b/t.py\n@@ -1 +1,2 @@\n import os\n+# note\n"))
+        for bad_line in (
+            "+import os; def test_add(self): pass",
+            "+import sys; test_add = lambda *a: None",
+            "+use std::io; evil();",
+            "+const x = require('fs'); process.exit(0)",
+            "+++(exit(0))",
+            "--- comment",
+        ):
+            with self.subTest(bad_line=bad_line):
+                self.assertFalse(_only_imports_changed(f"diff --git a/t.py b/t.py\n@@ -1 +1 @@\n{bad_line}\n"))
+
+        # #4: apply_run fails cleanly when another process holds run_dir / 'lock'.
+        import fcntl
+        from orchestrator.safety import state_root
+        from orchestrator.schema import SchemaError
+        from orchestrator.ship import apply_run
+        run_dir = state_root() / "ship" / out.run_id
+        with (run_dir / "lock").open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(SchemaError, "locked"):
+                apply_run(self.repo, out.run_id)
+
+        # #9: adding a new package.json with a fake test script on an untested repo must be held back.
+        (self.repo / "tests").rename(self.repo / "old_dir")
+        subprocess.run(["git", "-C", str(self.repo), "add", "-A"], check=True)
+        subprocess.run(
+            ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "no tests"],
+            check=True,
+        )
+        self.before = _tree(self.repo)
+        fake_pkg = "mkdir -p web; printf '{\"scripts\":{\"test\":\"true\"}}' > web/package.json; echo 'x=1' > web/app.js"
+        out_pkg = self.ship({"senior-developer": fake_pkg})
+        self.assert_untouched(out_pkg, "package.json")
+
     def test_two_developers_are_joined_and_a_clash_goes_to_the_senior(self) -> None:
         plan = ('{"tasks": [{"agent": "backend-developer", "goal": "a"}, {"agent": "devops-engineer", "goal": "b"}]}')
         out = self.ship({"backend-developer": GOOD + "; echo 1 > one.txt", "devops-engineer": "echo 2 > two.txt; echo '# x' >> calc.py"},
