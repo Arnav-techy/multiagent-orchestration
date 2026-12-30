@@ -9,6 +9,59 @@ import subprocess
 from orchestrator.discovery import discover_library
 
 
+TOP_LEVEL_COMMANDS = (
+    "agent",
+    "skill",
+    "ship",
+    "swarm",
+    "exec",
+    "review",
+    "room",
+    "say",
+    "stop",
+    "list",
+    "trust",
+    "auth",
+    "doctor",
+    "checkpoint",
+    "undo",
+    "term",
+    "antigravity",
+    "completion",
+    "init",
+    "build",
+    "uninstall",
+)
+
+SHIP_FLAGS = (
+    "--agent",
+    "--check",
+    "--rounds",
+    "--no-apply",
+    "--network-checks",
+    "--resume",
+    "--help",
+)
+
+REVIEW_FLAGS = (
+    "--agent",
+    "--skill",
+    "--profile",
+    "--max-cost-usd",
+    "--repo",
+    "--help",
+)
+
+ROOM_FLAGS = (
+    "--agent",
+    "--skill",
+    "--profile",
+    "--max-rounds",
+    "--allow-single-vendor",
+    "--repo",
+    "--help",
+)
+
 SHORTHAND_FLAGS = (
     "--swarm",
     "--prompt",
@@ -83,29 +136,53 @@ def complete_tokens(
         return []
 
     data = list_completion_candidates(library_root, commands=commands, aliases=aliases)
+    all_agents = set(data["agents"]) | set(data["aliases"])
+    all_skills = set(data["skills"])
+
+    # Determine top-level subcommand after `agentmaxxing`.
+    subcmd = ""
+    if words and words[0] == "agentmaxxing" and len(words) >= 2:
+        subcmd = words[1]
+    elif prev in TOP_LEVEL_COMMANDS or prev in data["commands"]:
+        subcmd = prev
+
     if prev == "--engine":
         pool = data["engines"]
     elif prev == "--skill":
         pool = data["skills"]
+    elif prev in ("--agent", "--swarm"):
+        pool = data["agents"]
     elif prev == "--tier":
         pool = ["T1", "T2", "T3", "T4"]
-    elif prev == "--swarm":
-        pool = sorted(set(data["agents"] + data["aliases"]))
     elif prev == "completion":
         pool = ["bash", "zsh", "fish"]
     elif prev == "auth":
         pool = ["antigravity"]
     elif prev == "antigravity":
         pool = ["install", "uninstall"]
+    elif prev == "agent":
+        pool = data["agents"]
+    elif prev == "skill":
+        pool = data["skills"]
+    elif prev == "exec":
+        pool = sorted(all_agents | all_skills)
+    elif subcmd == "ship":
+        pool = list(SHIP_FLAGS)
+    elif subcmd == "review":
+        pool = list(REVIEW_FLAGS)
+    elif subcmd == "room":
+        pool = list(ROOM_FLAGS)
+    elif subcmd == "swarm" and not cur.startswith("-"):
+        pool = data["agents"]
     elif cur.startswith("-"):
         pool = data["flags"]
-    elif prev in data["agents"] or prev in data["aliases"] or prev in data["skills"]:
+    elif prev in all_agents or prev in all_skills:
         pool = data["flags"]
-    elif len(words) >= 2 and words[0] == "agentmaxxing" and not prev.startswith("-"):
+    elif subcmd in ("agent", "skill", "exec") and len(words) >= 3:
         pool = data["flags"]
     else:
-        pool = sorted(set(data["agents"] + data["aliases"] + data["skills"] + data["commands"]))
-    return sorted(item for item in pool if item.startswith(cur))
+        pool = list(TOP_LEVEL_COMMANDS)
+    return sorted(set(item for item in pool if item.startswith(cur)))
 
 
 def render_completion_script(shell: str) -> str:
@@ -226,19 +303,21 @@ def interactive_pick(
         print("\nTip: enable Tab dropdowns with: eval \"$(agentmaxxing completion bash)\"")
         return None
 
-    proc = subprocess.run(
-        [fzf_bin, "--height=50%", "--reverse", "--prompt=agentmaxxing> ", "--delimiter=\t", "--with-nth=1,2,3"],
-        input="\n".join(rows) + "\n",
-        text=True,
-        stdout=subprocess.PIPE,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            [fzf_bin, "--height=50%", "--reverse", "--prompt=agentmaxxing> ", "--delimiter=\t", "--with-nth=1,2,3"],
+            input="\n".join(rows) + "\n",
+            text=True,
+            stdout=subprocess.PIPE,
+            check=False,
+        )
+    except KeyboardInterrupt:
+        return None
     if proc.returncode != 0 or not proc.stdout.strip():
         return None
     parts = proc.stdout.strip().split("\t")
     kind, chosen = parts[0], parts[1]
     if kind == "cmd":
         return [chosen]
-    # Print the command so the user can keep typing directly, or pass --prompt right away.
-    print(f"agentmaxxing {chosen} ")
+    print(f"agentmaxxing {kind} {chosen} ")
     return None

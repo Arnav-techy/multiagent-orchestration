@@ -97,23 +97,46 @@ class TokenGuardrailAndCompletionTests(unittest.TestCase):
                 encoding="utf-8",
             )
             cmds = tuple(sorted(c for c in KNOWN_SUBCOMMANDS if not c.startswith("_")))
-            top = complete_tokens(lib, "", "", commands=cmds, aliases=AGENT_ALIASES)
-            self.assertIn("demo-backend", top)
-            self.assertIn("my-review", top)
+            # Top-level shows clean grouped subcommands (not a wall of all agents & skills).
+            top = complete_tokens(lib, "", "", commands=cmds, aliases=AGENT_ALIASES, line="agentmaxxing ")
+            self.assertIn("agent", top)
+            self.assertIn("skill", top)
             self.assertIn("ship", top)
-            self.assertIn("backend", top)
+            self.assertIn("swarm", top)
+            self.assertIn("exec", top)
+            self.assertNotIn("demo-backend", top)
+            self.assertNotIn("my-review", top)
+
+            # Hierarchical: `agent` -> agents only; `skill` -> skills only; `ship` -> ship flags; `swarm` -> agents.
+            self.assertEqual(complete_tokens(lib, "agent", "", commands=cmds, aliases=AGENT_ALIASES, line="agentmaxxing agent "), ["demo-backend"])
+            self.assertEqual(complete_tokens(lib, "skill", "", commands=cmds, aliases=AGENT_ALIASES, line="agentmaxxing skill "), ["my-review"])
+            self.assertIn("--no-apply", complete_tokens(lib, "ship", "", commands=cmds, aliases=AGENT_ALIASES, line="agentmaxxing ship "))
+            self.assertEqual(complete_tokens(lib, "swarm", "", commands=cmds, aliases=AGENT_ALIASES, line="agentmaxxing swarm "), ["demo-backend"])
 
             self.assertEqual(complete_tokens(lib, "--engine", "c", commands=cmds, aliases=AGENT_ALIASES), ["claude", "cmd", "codex"])
             self.assertEqual(complete_tokens(lib, "--skill", "my-", commands=cmds, aliases=AGENT_ALIASES), ["my-review"])
             self.assertIn("--swarm", complete_tokens(lib, "demo-backend", "--s", commands=cmds, aliases=AGENT_ALIASES))
             # After picking an agent, suggest flags instead of repeating agent names.
-            after_agent = complete_tokens(lib, "demo-backend", "", commands=cmds, aliases=AGENT_ALIASES, line="agentmaxxing demo-backend ")
+            after_agent = complete_tokens(lib, "demo-backend", "", commands=cmds, aliases=AGENT_ALIASES, line="agentmaxxing agent demo-backend ")
             self.assertIn("--swarm", after_agent)
             self.assertIn("--prompt", after_agent)
             self.assertNotIn("demo-backend", after_agent)
             # Inside --prompt, return NO suggestions at all.
-            self.assertEqual(complete_tokens(lib, "--prompt", "", commands=cmds, aliases=AGENT_ALIASES, line="agentmaxxing demo-backend --prompt "), [])
-            self.assertEqual(complete_tokens(lib, '"fix', "auth", commands=cmds, aliases=AGENT_ALIASES, line='agentmaxxing demo-backend --prompt "fix auth'), [])
+            self.assertEqual(complete_tokens(lib, "--prompt", "", commands=cmds, aliases=AGENT_ALIASES, line="agentmaxxing agent demo-backend --prompt "), [])
+            self.assertEqual(complete_tokens(lib, '"fix', "auth", commands=cmds, aliases=AGENT_ALIASES, line='agentmaxxing agent demo-backend --prompt "fix auth'), [])
+
+            # Real CLI integration for `agent`, `skill`, and `exec` subcommands.
+            for sub_args, expected in (
+                (["agent", "demo-backend", "--engine", "echo", "--prompt", "hi"], "[echo] (demo-backend) hi"),
+                (["skill", "my-review", "--engine", "echo", "--prompt", "diff"], "[echo] (my-review) diff"),
+                (["exec", "demo-backend", "--engine", "echo", "--prompt", "run"], "[echo] (demo-backend) run"),
+            ):
+                p = subprocess.run(
+                    [sys.executable, "-m", "orchestrator.cli", "--library", str(lib), *sub_args],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertIn(expected, p.stdout)
 
             for shell in ("bash", "zsh", "fish"):
                 script = render_completion_script(shell)

@@ -67,6 +67,7 @@ AGENT_ALIASES: dict[str, str] = {
 }
 
 KNOWN_SUBCOMMANDS: frozenset[str] = frozenset({
+    "agent", "skill", "exec",
     "run", "swarm", "say", "stop", "init", "list", "enable", "disable", "build",
     "doctor", "antigravity", "auth", "trust", "completion", "_complete",
     "uninstall", "import", "eval", "promote", "review",
@@ -879,6 +880,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         if items:
             print("\n".join(items))
         return 0
+    if rest_argv and rest_argv[0] in ("agent", "skill", "exec"):
+        sub_name = rest_argv[0]
+        tail = rest_argv[1:]
+        if not tail:
+            cat = discover_library(library_candidate.resolve(), include_examples=False)
+            if sub_name == "agent":
+                print("Agents: " + (", ".join(sorted(cat.agents)) or "(none)"))
+            elif sub_name == "skill":
+                print("Skills: " + (", ".join(sorted(cat.skills)) or "(none)"))
+            else:
+                print(f"Usage: agentmaxxing exec <agent-or-skill> [--swarm ...] [--prompt \"...\"]")
+            return 0
+        try:
+            return _handle_shorthand(library_candidate.resolve(), tail)
+        except (SchemaError, CompilerError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
     if rest_argv and not rest_argv[0].startswith("-") and rest_argv[0] not in KNOWN_SUBCOMMANDS:
         try:
             return _handle_shorthand(library_candidate.resolve(), rest_argv)
