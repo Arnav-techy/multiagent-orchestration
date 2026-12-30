@@ -174,6 +174,48 @@ with private_keyring_session(Path({str(priv)!r})) as (sock, _):
                     parent.kill()
                     parent.wait(timeout=3)
 
+    @unittest.skipUnless(_has_private_keyring_tools(), "dbus-daemon/gnome-keyring-daemon/secret-tool required")
+    def test_syncs_antigravity_unified_alias_inside_private_keyring_only(self) -> None:
+        from runner.private_auth import private_keyring_session
+
+        with tempfile.TemporaryDirectory() as tmp:
+            priv_data = Path(tmp) / "priv"
+            (priv_data / "keyrings").mkdir(parents=True, mode=0o700)
+            # First session stores only the `antigravity-unified` attribute (what agy 1.6.6 writes).
+            with private_keyring_session(priv_data) as (sock, env_extra):
+                self.assertIsNotNone(sock)
+                env = dict(os.environ, **env_extra)
+                st = subprocess.run(
+                    ["secret-tool", "store", "--label=unified", "service", "gemini", "username", "antigravity-unified"],
+                    input="DUMMY_UNIFIED_TOKEN", text=True, env=env, capture_output=True, check=False,
+                )
+                self.assertEqual(st.returncode, 0, st.stderr)
+
+            # Second session automatically syncs it to `username=antigravity` inside the private keyring.
+            with private_keyring_session(priv_data) as (sock, env_extra):
+                self.assertIsNotNone(sock)
+                env = dict(os.environ, **env_extra)
+                lk = subprocess.run(
+                    ["secret-tool", "lookup", "service", "gemini", "username", "antigravity"],
+                    env=env, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(lk.returncode, 0, lk.stderr)
+                self.assertEqual(lk.stdout, "DUMMY_UNIFIED_TOKEN")
+                # Must not overwrite an already-present `username=antigravity` item.
+                subprocess.run(
+                    ["secret-tool", "store", "--label=override", "service", "gemini", "username", "antigravity"],
+                    input="KEEP_ME", text=True, env=env, capture_output=True, check=False,
+                )
+
+            with private_keyring_session(priv_data) as (sock, env_extra):
+                self.assertIsNotNone(sock)
+                env = dict(os.environ, **env_extra)
+                lk2 = subprocess.run(
+                    ["secret-tool", "lookup", "service", "gemini", "username", "antigravity"],
+                    env=env, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(lk2.stdout, "KEEP_ME")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -47,6 +47,46 @@ def ensure_private_auth_dir(data_dir: Path | None = None) -> Path:
     return root
 
 
+def sync_unified_credential_alias(env: dict[str, str]) -> bool:
+    """Mirror `username=antigravity-unified` to `username=antigravity` inside the private keyring only.
+
+    `agy` 1.6.6 writes `antigravity-unified` on `agy login` but reads `antigravity` in
+    `login --status` and `--print`. Secrets stay strictly in memory (never printed or saved to disk).
+    """
+    st_bin = shutil.which("secret-tool")
+    if not st_bin:
+        return False
+    existing = subprocess.run(
+        [st_bin, "lookup", "service", "gemini", "username", "antigravity"],
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    if existing.returncode == 0 and existing.stdout:
+        return False
+    unified = subprocess.run(
+        [st_bin, "lookup", "service", "gemini", "username", "antigravity-unified"],
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    if unified.returncode != 0 or not unified.stdout:
+        return False
+    stored = subprocess.run(
+        [
+            st_bin, "store",
+            "--label=Password for 'antigravity' on 'gemini'",
+            "service", "gemini",
+            "username", "antigravity",
+        ],
+        input=unified.stdout,
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    return stored.returncode == 0
+
+
 def _stop_proc(proc: subprocess.Popen | None) -> None:
     if proc is None:
         return
@@ -142,6 +182,9 @@ def private_keyring_session(data_dir: Path | None = None) -> Iterator[tuple[Path
             else:
                 time.sleep(0.3)
 
+            # Bridge agy 1.6.6 attribute mismatch inside the private keyring only.
+            sync_unified_credential_alias(daemon_env)
+
             yield sock, {"DBUS_SESSION_BUS_ADDRESS": bus_addr, "XDG_DATA_HOME": str(root)}
         finally:
             _stop_proc(gkd_proc)
@@ -169,6 +212,13 @@ def run_private_agy_auth(
         env = {k: v for k, v in os.environ.items() if k != "DBUS_SESSION_BUS_ADDRESS"}
         env.update(env_extra)
         proc = subprocess.run([str(binary), *agy_args], env=env, check=False)
+        if proc.returncode == 0 and "login" in agy_args and "--status" not in agy_args:
+            sync_unified_credential_alias(env)
+        if "logout" in agy_args:
+            st_bin = shutil.which("secret-tool")
+            if st_bin:
+                for uname in ("antigravity", "antigravity-unified"):
+                    subprocess.run([st_bin, "clear", "service", "gemini", "username", uname], env=env, check=False, capture_output=True)
         return proc.returncode
 
 
